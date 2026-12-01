@@ -55,7 +55,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -187,7 +190,7 @@ fun Root(app: App, pairLink: String? = null) {
                     .onFailure { android.widget.Toast.makeText(ctx, L.t("Не получилось: {0}").replace("{0}", it.message ?: ""), android.widget.Toast.LENGTH_LONG).show() }
             }
         } else {
-            control = null
+            if (control != "") control = null
             app.engine.playQueue(list.drop(i).take(100), 0)
         }
     }
@@ -213,7 +216,7 @@ fun Root(app: App, pairLink: String? = null) {
                                 .onSuccess { waveOnPc = true }
                                 .onFailure { android.widget.Toast.makeText(ctx, L.t("Не получилось: {0}").replace("{0}", it.message ?: ""), android.widget.Toast.LENGTH_LONG).show() }
                         } else {
-                            control = null
+                            if (control != "") control = null
                             waveOnPc = false
                             app.engine.playQueue(batch, 0, wave = true)
                         }
@@ -303,7 +306,11 @@ fun Root(app: App, pairLink: String? = null) {
                 when (tab) {
                     Tab.Home -> HomeTab(app, shown, account, play, open = { opened = it }, onLogin = { login = true }, onPage = { page = it })
                     Tab.Search -> SearchTab(app, shown, play, open = { opened = it })
-                    Tab.Wave -> WaveTab(app, shown, waveList, vibe, waveBusy, onVibe = { vibe = it; app.wave.vibe = it; if (app.wave.active) startWave() }, onStart = startWave, onLogin = { login = true }, play = play, onDislike = { t -> app.wave.dislike(t); waveList.removeAll { it.id == t.id }; app.engine.removeId(t.id); if (t.id == state.track?.id) app.engine.next() })
+                    Tab.Wave -> WaveTab(app, shown, waveList, vibe, waveBusy, onVibe = {
+                        vibe = it
+                        app.wave.vibe = it
+                        if (app.wave.active || waveOnPc) startWave()
+                    }, onStart = startWave, onLogin = { login = true }, play = play, onDislike = { t -> app.wave.dislike(t); waveList.removeAll { it.id == t.id }; app.engine.removeId(t.id); if (t.id == state.track?.id) app.engine.next() })
                     Tab.Likes -> LikesTab(app, shown, account, play, open = { opened = it }, onLogin = { login = true }, onDevices = { devices = true }, remote = remote != null)
                     Tab.More -> MoreTab(
                         app, account,
@@ -435,31 +442,58 @@ private fun SearchTab(app: App, shown: Shown, play: (List<Track>, Int) -> Unit, 
     val byLyrics = kind == 4
     // a little after the last letter, not on every one
     LaunchedEffect(query, kind) {
-        if (query.trim().length < (if (byLyrics) 4 else 2)) { tracks = emptyList(); artists = emptyList(); playlists = emptyList(); return@LaunchedEffect }
+        val q = query.trim()
+        val searchKind = kind
+        error = null
+        if (q.length < (if (byLyrics) 4 else 2)) {
+            tracks = emptyList(); artists = emptyList(); playlists = emptyList(); lines = emptyMap()
+            return@LaunchedEffect
+        }
         delay(if (byLyrics) 900 else 450)
         try {
-            val q = query.trim()
             if (byLyrics) {
-                // the computer also looks in the likes and shows the line that matched; without it the phone searches itself
-                val viaPc = if (app.store.linked) runCatching { app.link.rpc("lsearch", org.json.JSONObject().put("q", q)).getJSONArray("data") }.getOrNull() else null
+                val local = withContext(Dispatchers.IO) { runCatching { Independent.songsByWords(app, q) } }
+                val direct = local.getOrDefault(emptyList())
+                val viaPc = if (direct.isEmpty() && app.store.linked) {
+                    try {
+                        app.link.rpc("lsearch", org.json.JSONObject().put("q", q)).getJSONArray("data")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (local.isFailure) throw e
+                        null
+                    }
+                } else null
                 if (viaPc != null) {
                     val objs = (0 until viaPc.length()).map { viaPc.getJSONObject(it) }
                     tracks = objs.map { trackOf(it) }
                     lines = objs.filter { it.optString("line").isNotEmpty() }.associate { it.optLong("id") to it.optString("line") }
                 } else {
-                    tracks = withContext(Dispatchers.IO) { Independent.songsByWords(app, q) }
+                    tracks = local.getOrThrow()
                     lines = emptyMap()
                 }
-            } else withContext(Dispatchers.IO) {
-                if (kind == 0 || kind == 1) tracks = app.api.search(q)
-                if (kind == 0 || kind == 2) artists = runCatching { app.api.searchUsers(q) }.getOrDefault(emptyList())
-                if (kind == 0 || kind == 3) playlists = runCatching { app.api.searchPlaylists(q) }.getOrDefault(emptyList())
+            } else coroutineScope {
+                val trackResults = async(Dispatchers.IO) {
+                    if (searchKind == 0 || searchKind == 1) app.api.search(q) else emptyList()
+                }
+                val artistResults = async(Dispatchers.IO) {
+                    if (searchKind == 0 || searchKind == 2) runCatching { app.api.searchUsers(q) }.getOrDefault(emptyList()) else emptyList()
+                }
+                val playlistResults = async(Dispatchers.IO) {
+                    if (searchKind == 0 || searchKind == 3) runCatching { app.api.searchPlaylists(q) }.getOrDefault(emptyList()) else emptyList()
+                }
+                tracks = trackResults.await()
+                artists = artistResults.await()
+                playlists = playlistResults.await()
+                lines = emptyMap()
             }
             error = null
             // what was looked for is remembered (the newest first, eight at most)
             if (q.length >= 3) { recents = (listOf(q) + recents.filter { !it.equals(q, true) }).take(8); app.store.recents = recents }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            error = if (byLyrics) "Поиск по тексту работает через компьютер: ${e.message}. Включите SC Desk на нём." else "Поиск не отвечает: ${e.message}"
+            error = "Поиск не отвечает: ${e.message}"
         }
     }
     Column(Modifier.fillMaxSize()) {

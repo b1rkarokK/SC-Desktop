@@ -204,6 +204,7 @@ export function openPalette(pick?: (t: Track) => void | Promise<void>): void {
     try {
       let next: Hit[] = [];
       if (filter === 'lyrics') {
+        const global = api.lyricsSearchGlobal(q).catch(() => []);
         // a line of a song you remember: the liked tracks whose lyrics are known come first...
         const mine = (await api.likesSearchLyrics(q)).map((x) => ({ ...trackHit(x.track), sub: `«${x.line}»` }));
         if (my !== seq) return;
@@ -211,14 +212,10 @@ export function openPalette(pick?: (t: Track) => void | Promise<void>): void {
         sel = 0;
         render();
         // ...and below them the songs of all SoundCloud with these words in the lyrics
-        try {
-          const own = new Set(mine.map((x) => x.id));
-          const all = (await api.lyricsSearchGlobal(q)).filter((t) => !own.has(t.id)).map((t, i) => ({ ...trackHit(t), sub: `SoundCloud · ${t.artist}`, split: i === 0 && mine.length > 0 }));
-          if (my !== seq) return;
-          next = [...mine, ...all];
-        } catch {
-          return; // the liked ones stay; no network search this time
-        }
+        const own = new Set(mine.map((x) => x.id));
+        const all = (await global).filter((t) => !own.has(t.id)).map((t, i) => ({ ...trackHit(t), sub: `SoundCloud · ${t.artist}`, split: i === 0 && mine.length > 0 }));
+        if (my !== seq) return;
+        next = [...mine, ...all];
       } else if (filter === 'likes') {
         likes ??= await api.likesPage(0, 5000);
         const w = q.toLowerCase();

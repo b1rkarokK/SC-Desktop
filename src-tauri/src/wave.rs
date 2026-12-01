@@ -511,9 +511,8 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
             let w = recency_weight(i) as f32;
             samples.push(Sample { track: t.clone(), positive: *s == LISTENED, weight: if *s == LISTENED { 0.6 * w } else { 1.3 * w }, ctx: None });
         }
-        let disliked: Vec<u64> = disliked_tracks.iter().copied().take(500).collect();
-        for t in state.db.tracks_by_ids(disliked).await? {
-            samples.push(Sample { track: t, positive: false, weight: 1.0, ctx: None });
+        for t in &disliked_full {
+            samples.push(Sample { track: t.clone(), positive: false, weight: 1.0, ctx: None });
         }
         for t in state.db.sample_unliked(1500).await? {
             if !liked_ids.contains(&t.id) {
@@ -829,8 +828,13 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
     let familiar_n = ((batch as f64) * familiar_share).round() as usize;
     let fresh_n = batch.saturating_sub(familiar_n);
 
-    // re-uploads / typo'd copies of liked songs ("Showdoun shadowraze"), and of
-    // the context's own songs
+    // Re-uploads of recently played or disliked songs are excluded from both pools.
+    let excluded_keys: Vec<_> = disliked_full
+        .iter()
+        .chain(listen_tracks.iter().filter(|t| recent.contains(&t.id)))
+        .map(dedupe::key)
+        .collect();
+    // Discovery also excludes copies of songs already in the current context.
     let mut known_keys: Vec<dedupe::TitleKey> = if no_liked { liked.iter().map(dedupe::key).collect() } else { Vec::new() };
     known_keys.extend(ctx_tracks.iter().map(dedupe::key));
     let scored: Vec<(f64, ScTrack)> = scored
@@ -854,7 +858,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
                 break;
             }
             let k = dedupe::key(&t);
-            if chosen_keys.iter().any(|c| dedupe::same_song(c, &k)) {
+            if excluded_keys.iter().chain(&chosen_keys).any(|c| dedupe::same_song(c, &k)) {
                 continue;
             }
             let c = per_artist.entry(t.artist_id()).or_default();

@@ -48,6 +48,7 @@ export class StatsView implements View {
   private tabs: SegTabs<Period>;
   private body = h('div', { class: 'view-scroll pad' });
   private daysAgo = 0;
+  private requestVersion = 0;
 
   constructor() {
     this.tabs = new SegTabs<Period>(
@@ -69,15 +70,16 @@ export class StatsView implements View {
   }
 
   private async render(): Promise<void> {
+    const version = ++this.requestVersion;
     const period = this.tabs.value;
     let s: Stats;
     try {
       s = await api.statsGet(period, period === 'day' ? this.daysAgo : undefined);
     } catch (e) {
-      toast(errorMessage(e), 'error');
+      if (version === this.requestVersion) toast(errorMessage(e), 'error');
       return;
     }
-    if (period !== this.tabs.value) return;
+    if (version !== this.requestVersion) return;
     const nav = period === 'day' ? this.dayNav() : null;
     if (!s.plays) {
       this.body.replaceChildren(...(nav ? [nav] : []), emptyState(period === 'day' ? T('В этот день музыки не было.') : T('Пока нечего считать: послушайте музыку, и здесь появятся ваши итоги.')));

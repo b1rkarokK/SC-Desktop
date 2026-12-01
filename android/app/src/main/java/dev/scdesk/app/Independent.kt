@@ -46,14 +46,17 @@ object Independent {
     }
 
     /** A shuffled list without one artist twice in a row where it can be helped (the first song stays where the shuffle put it). */
-    fun smartShuffle(list: List<Track>): List<Track> {
+    fun smartShuffle(list: List<Track>): List<Track> = smartShuffle(list) { it.artist }
+
+    fun <T> smartShuffle(list: List<T>, artist: (T) -> String): List<T> {
         val out = list.shuffled().toMutableList()
         for (i in 1 until out.size) {
-            if (out[i].artist.lowercase() != out[i - 1].artist.lowercase()) continue
+            val previous = artist(out[i - 1]).lowercase()
+            if (artist(out[i]).lowercase() != previous) continue
             // the nearest later song by somebody else (and not by the artist that follows the place)
-            val next = out.getOrNull(i + 1)?.artist?.lowercase()
-            val j = (i + 1 until out.size).firstOrNull { out[it].artist.lowercase() != out[i - 1].artist.lowercase() && out[it].artist.lowercase() != next }
-                ?: (i + 1 until out.size).firstOrNull { out[it].artist.lowercase() != out[i - 1].artist.lowercase() }
+            val next = out.getOrNull(i + 1)?.let(artist)?.lowercase()
+            val j = (i + 1 until out.size).firstOrNull { artist(out[it]).lowercase() != previous && artist(out[it]).lowercase() != next }
+                ?: (i + 1 until out.size).firstOrNull { artist(out[it]).lowercase() != previous }
                 ?: continue
             val t = out[i]; out[i] = out[j]; out[j] = t
         }

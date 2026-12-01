@@ -43,6 +43,7 @@ class Wave(private val app: App) {
 
     private var likes: List<Track> = emptyList()
     private val played = LinkedHashSet<Long>()
+    private val recentSongs = LinkedHashSet<Pair<String, String>>()
     private val recentArtists = ArrayDeque<Long>()
     private val rng = Random.Default
 
@@ -90,20 +91,28 @@ class Wave(private val app: App) {
         if (likes.isNotEmpty()) return
         val all = ArrayList<Track>()
         var next: String? = null
-        repeat(3) {
-            val (page, n) = app.api.likes(next)
+        for (pageIndex in 0 until 3) {
+            val (page, cursor) = app.api.likes(next)
             all += page
-            next = n
-            if (n == null) return@repeat
+            if (cursor == null || cursor == next) break
+            next = cursor
         }
         likes = all
     }
 
     fun reset() {
         played.clear()
+        recentSongs.clear()
         recentArtists.clear()
         reasons.clear()
         likes = emptyList()
+    }
+
+    private fun songKey(track: Track): Pair<String, String>? {
+        val artist = track.title.substringBefore(" - ", track.artist)
+            .lowercase().filter { it.isLetterOrDigit() }
+        val title = Charts.songKey(track.artist, track.title)
+        return if (artist.isNotEmpty() && title.isNotEmpty()) artist to title else null
     }
 
     /** A batch of tracks for the queue (blocking: the network). */
@@ -141,6 +150,7 @@ class Wave(private val app: App) {
         val heard = if (noHeard) History.all(app.store).map { it.id }.toHashSet() else emptySet()
         val knownArtists = liked.map { it.artistId }.filter { it != 0L }.toHashSet()
         val dislikedIds = dislikedList.map { it.id }.toHashSet()
+        val dislikedSongs = dislikedList.mapNotNull(::songKey).toHashSet()
         fun cyr(t: Track) = (t.title + t.artist).any { it in 'Ѐ'..'ӿ' }
         val pool = hits.values.filter { (t, _) ->
             (!noLiked || t.id !in likedIds) && t.id !in played && t.id !in heard && t.id !in dislikedIds && t.artistId !in bannedArtists.keys && t.durationMs in 30_000..15 * 60_000 &&
@@ -157,10 +167,13 @@ class Wave(private val app: App) {
         val chosen = ArrayList<Track>()
         for (t in weighted) {
             if (chosen.size >= n) break
+            val song = songKey(t)
+            if (song != null && (song in dislikedSongs || song in recentSongs)) continue
             val c = per.getOrDefault(t.artistId, 0)
             if (t.artistId == 0L || c < 2) {
                 per[t.artistId] = c + 1
                 chosen += t
+                if (song != null) recentSongs += song
             }
         }
         spread(chosen)
@@ -171,6 +184,7 @@ class Wave(private val app: App) {
         }
         while (recentArtists.size > 24) recentArtists.removeLast()
         while (played.size > 3000) played.remove(played.first())
+        while (recentSongs.size > 300) recentSongs.remove(recentSongs.first())
         return chosen
     }
 

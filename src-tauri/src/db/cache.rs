@@ -547,11 +547,20 @@ impl Db {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             // the artist's most played track gives the picture
             let mut st = c.prepare_cached(
-                "SELECT t.user_id, MAX(t.artist), COUNT(*) AS n, SUM(t.duration_ms),
-                        (SELECT t2.artwork_url FROM plays p2 JOIN tracks t2 ON t2.id = p2.track_id
-                          WHERE t2.user_id = t.user_id AND p2.at >= ?1 AND p2.at < ?2 GROUP BY p2.track_id ORDER BY COUNT(*) DESC LIMIT 1)
-                 FROM plays p JOIN tracks t ON t.id = p.track_id
-                 WHERE p.at >= ?1 AND p.at < ?2 GROUP BY t.user_id ORDER BY n DESC LIMIT 10",
+                "WITH track_plays AS (
+                    SELECT t.user_id, t.artist, t.artwork_url, p.track_id,
+                           COUNT(*) AS n, SUM(t.duration_ms) AS ms
+                    FROM plays p JOIN tracks t ON t.id = p.track_id
+                    WHERE p.at >= ?1 AND p.at < ?2
+                    GROUP BY p.track_id
+                 ), artist_totals AS (
+                    SELECT user_id, MAX(artist) AS artist, SUM(n) AS n, SUM(ms) AS ms
+                    FROM track_plays GROUP BY user_id ORDER BY n DESC LIMIT 10
+                 )
+                 SELECT a.user_id, a.artist, a.n, a.ms,
+                        (SELECT t.artwork_url FROM track_plays t WHERE t.user_id = a.user_id
+                         ORDER BY t.n DESC, t.track_id LIMIT 1)
+                 FROM artist_totals a ORDER BY a.n DESC",
             )?;
             let top_artists = st
                 .query_map([since, until], |r| {

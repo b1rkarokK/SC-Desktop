@@ -57,7 +57,7 @@ mod wave_ear;
 mod wave_model;
 mod wave_social;
 
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 /// Passed by the OS autostart entry: start hidden in the tray.
@@ -220,11 +220,10 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // closing the window keeps playback going in the tray
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();
-                    tray::hide_main(window.app_handle());
+                    let _ = window.emit_to("main", "window:close-requested", ());
                 }
             }
         })
@@ -350,6 +349,7 @@ fn main() {
             commands::config_set_network,
             commands::net_check,
             commands::config_set_ui,
+            commands::main_window_close,
             commands::hotkeys_apply,
             commands::sp_list,
             commands::sp_create,

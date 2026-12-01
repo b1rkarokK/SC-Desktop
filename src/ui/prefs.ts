@@ -39,6 +39,7 @@ export type VizMode = 'off' | 'bars' | 'mirror' | 'line' | 'wave' | 'ring' | 'au
 export type VizColor = 'accent' | 'cover' | 'white';
 
 export interface UiPrefs {
+  closeAction?: 'ask' | 'tray' | 'quit';
   /** mirrored for the core (tray, Discord); the UI reads it from localStorage */
   lang?: Lang;
   /** mini player opacity at rest, 0.1 … 1 */
@@ -94,6 +95,11 @@ export interface UiPrefs {
     viz: VizMode;
     vizColor: VizColor;
   };
+}
+
+export async function flushUiPrefs(): Promise<void> {
+  window.clearTimeout(saveTimer);
+  await api.configSetUi(current as unknown as Record<string, unknown>);
 }
 
 export const defaultPrefs: UiPrefs = {

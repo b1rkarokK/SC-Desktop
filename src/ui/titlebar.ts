@@ -1,6 +1,5 @@
 // Own title bar (window is undecorated): logo + name on the left, drag region
 // in the middle, minimize / maximize / close on the right.
-// "Close" hides to the tray (handled in Rust on CloseRequested).
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X, type IconNode } from 'lucide';
 import { h } from './dom';
@@ -13,6 +12,63 @@ import { listen } from '@tauri-apps/api/event';
 import { onRoom, room } from './views/rooms';
 import { router } from './router';
 import { toast } from './dom';
+import { flushUiPrefs, prefs, updatePrefs } from './prefs';
+
+let closeInProgress = false;
+
+export async function requestMainClose(): Promise<void> {
+  if (closeInProgress) return;
+  closeInProgress = true;
+  try {
+    let action = prefs().closeAction;
+    if (action !== 'tray' && action !== 'quit') {
+      const choice = await closeDialog();
+      if (!choice) return;
+      action = choice.action;
+      if (choice.remember) updatePrefs((p) => { p.closeAction = choice.action; });
+    }
+    await flushUiPrefs();
+    await invoke('main_window_close', { quit: action === 'quit' });
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+  } finally {
+    closeInProgress = false;
+  }
+}
+
+function closeDialog(): Promise<{ action: 'tray' | 'quit'; remember: boolean } | null> {
+  return new Promise((resolve) => {
+    const title = T('Закрыть SC Desk?');
+    const focused = document.activeElement;
+    const remember = h('input', { type: 'checkbox' });
+    const cancel = h('button', { type: 'button', class: 'btn', text: T('Отмена') });
+    const quit = h('button', { type: 'button', class: 'btn', text: T('Выйти из SC Desk') });
+    const tray = h('button', { type: 'button', class: 'btn btn-primary', text: T('Свернуть в трей') });
+    const box = h('div', { class: 'upd panel', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div', { class: 'upd-title', text: title }),
+      h('label', { class: 'row-actions' }, remember, T('Запомнить выбор')),
+      h('div', { class: 'upd-actions' }, cancel, quit, tray),
+    );
+    const backdrop = h('div', { class: 'upd-backdrop' }, box);
+    const finish = (action?: 'tray' | 'quit') => {
+      backdrop.remove();
+      if (focused instanceof HTMLElement && !action) focused.focus();
+      resolve(action ? { action, remember: remember.checked } : null);
+    };
+    cancel.addEventListener('click', () => finish());
+    quit.addEventListener('click', () => finish('quit'));
+    tray.addEventListener('click', () => finish('tray'));
+    backdrop.addEventListener('pointerdown', (event) => { if (event.target === backdrop) finish(); });
+    box.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        finish();
+      }
+    });
+    document.body.append(backdrop);
+    cancel.focus();
+  });
+}
 
 /** Minimize / maximize / close; used by the title bar and the full-screen view. */
 export function windowControls(): HTMLElement {
@@ -21,10 +77,10 @@ export function windowControls(): HTMLElement {
     h('button', { type: 'button', class: `tb-btn ${cls}`, title: label, 'aria-label': label }, icon(node));
   const min = winBtn(Minus, T('Свернуть'));
   const maxBtn = winBtn(Square, T('Развернуть'));
-  const close = winBtn(X, T('Закрыть (в трей)'), 'tb-close');
+  const close = winBtn(X, T('Закрыть'), 'tb-close');
   min.addEventListener('click', () => void win.minimize());
   maxBtn.addEventListener('click', () => void win.toggleMaximize());
-  close.addEventListener('click', () => void win.close());
+  close.addEventListener('click', () => void requestMainClose());
   const syncMax = async () => {
     const max = await win.isMaximized();
     setIcon(maxBtn, max ? Copy : Square);

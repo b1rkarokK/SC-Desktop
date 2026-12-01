@@ -15,6 +15,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.flow.MutableStateFlow
 
+enum class ShuffleMode { OFF, RANDOM, SMART }
+
 data class PlayState(
     val track: Track? = null,
     val playing: Boolean = false,
@@ -22,7 +24,7 @@ data class PlayState(
     val durationMs: Long = 0,
     val volume: Float = 1f,
     val hasNext: Boolean = false,
-    val shuffle: Boolean = false,
+    val shuffle: ShuffleMode = ShuffleMode.OFF,
     /** 0 off, 1 the whole queue, 2 one track */
     val repeat: Int = 0,
 )
@@ -121,7 +123,7 @@ class Engine(private val ctx: Context) {
             durationMs = if (c.duration > 0) c.duration else t?.durationMs ?: 0,
             volume = c.volume,
             hasNext = c.hasNextMediaItem(),
-            shuffle = smart,
+            shuffle = shuffleMode,
             repeat = when (c.repeatMode) { Player.REPEAT_MODE_ALL -> 1; Player.REPEAT_MODE_ONE -> 2; else -> 0 },
         )
         onChanged?.invoke()
@@ -148,6 +150,8 @@ class Engine(private val ctx: Context) {
         onQueueReplaced?.invoke(wave)
         run { c ->
             c.setMediaItems(tracks.map(::item), index.coerceIn(0, tracks.size - 1), positionMs)
+            beforeShuffle = emptyList()
+            reorderQueue(c, preserveOriginal = false)
             c.prepare()
             c.playWhenReady = play
         }
@@ -170,27 +174,41 @@ class Engine(private val ctx: Context) {
     fun remaining(cb: (Int) -> Unit) = run { c -> cb(c.mediaItemCount - c.currentMediaItemIndex - 1) }
 
     /** the smart shuffle is on, and the ids of the songs after the playing one as they stood before it */
-    @Volatile private var smart = false
+    private var shuffleMode = ShuffleMode.OFF
     private var beforeShuffle: List<String> = emptyList()
 
-    fun toggleShuffle() = run { c ->
+    fun cycleShuffle(onChange: (ShuffleMode) -> Unit) = run { c ->
         c.shuffleModeEnabled = false
-        smart = !smart
-        val from = c.currentMediaItemIndex + 1
-        if (from in 1 until c.mediaItemCount) {
-            val after = (from until c.mediaItemCount).map { c.getMediaItemAt(it) }
-            val ordered = if (smart) {
-                beforeShuffle = after.map { it.mediaId }
-                val byId = after.associateBy { it.mediaId }
-                Independent.smartShuffle(after.mapNotNull { trackOf(it) }).mapNotNull { byId[it.id.toString()] }
-            } else {
-                // back to the order the queue had: the songs added meanwhile stay at the end
-                val rank = beforeShuffle.withIndex().associate { it.value to it.index }
-                after.sortedBy { rank[it.mediaId] ?: Int.MAX_VALUE }
-            }
-            if (ordered.size == after.size) c.replaceMediaItems(from, c.mediaItemCount, ordered)
+        val wasShuffled = shuffleMode != ShuffleMode.OFF
+        shuffleMode = when (shuffleMode) {
+            ShuffleMode.OFF -> ShuffleMode.RANDOM
+            ShuffleMode.RANDOM -> ShuffleMode.SMART
+            ShuffleMode.SMART -> ShuffleMode.OFF
         }
+        reorderQueue(c, preserveOriginal = wasShuffled)
         refresh()
+        onChange(shuffleMode)
+    }
+
+    private fun reorderQueue(c: MediaController, preserveOriginal: Boolean) {
+        val from = c.currentMediaItemIndex + 1
+        if (from !in 1 until c.mediaItemCount) return
+        val after = (from until c.mediaItemCount).map { c.getMediaItemAt(it) }
+        val original = if (preserveOriginal) {
+            val ranks = beforeShuffle.withIndex().groupBy({ it.value }, { it.index })
+                .mapValues { ArrayDeque(it.value) }
+            after.map { it to (ranks[it.mediaId]?.removeFirstOrNull() ?: Int.MAX_VALUE) }
+                .sortedBy { it.second }.map { it.first }
+        } else {
+            after
+        }
+        beforeShuffle = if (shuffleMode == ShuffleMode.OFF) emptyList() else original.map { it.mediaId }
+        val ordered = when (shuffleMode) {
+            ShuffleMode.OFF -> original
+            ShuffleMode.RANDOM -> original.shuffled()
+            ShuffleMode.SMART -> Independent.smartShuffle(original) { it.mediaMetadata.artist?.toString().orEmpty() }
+        }
+        if (ordered != after) c.replaceMediaItems(from, c.mediaItemCount, ordered)
     }
     fun cycleRepeat() = run { it.repeatMode = when (it.repeatMode) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF } }
 

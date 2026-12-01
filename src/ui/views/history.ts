@@ -30,6 +30,8 @@ export class HistoryView implements View {
   /** all of the history is loaded (a search looks through all of it, not only the shown part) */
   private everything = false;
   private lastHasMore = false;
+  private loadVersion = 0;
+  private playlistVersion = 0;
 
   constructor() {
     const clear = btn(T('Очистить'), null);
@@ -43,8 +45,12 @@ export class HistoryView implements View {
       if (!ok) return;
       try {
         await api.historyClear();
+        this.loadVersion++;
+        this.playlistVersion++;
         this.items = [];
         this.playlists = [];
+        this.everything = false;
+        this.lastHasMore = false;
         this.render(false);
       } catch (e) {
         toast(errorMessage(e), 'error');
@@ -57,16 +63,11 @@ export class HistoryView implements View {
     let typing = 0;
     search.addEventListener('input', () => {
       window.clearTimeout(typing);
-      typing = window.setTimeout(async () => {
+      typing = window.setTimeout(() => {
         this.query = search.value.trim().toLowerCase();
         if (this.query && !this.everything) {
-          try {
-            this.items = await api.history(0, 5000);
-            this.everything = true;
-            this.lastHasMore = false;
-          } catch (e) {
-            toast(errorMessage(e), 'error');
-          }
+          void this.load(false);
+          return;
         }
         this.render(this.lastHasMore && !this.query);
       }, 200);
@@ -87,18 +88,33 @@ export class HistoryView implements View {
   }
 
   private async load(append: boolean): Promise<void> {
+    const version = ++this.loadVersion;
+    const requestedAll = Boolean(this.query);
+    const limit = requestedAll ? 5000 : PAGE;
+    const playlistVersion = append || requestedAll ? this.playlistVersion : ++this.playlistVersion;
+    const playlists = append || requestedAll ? null : api.historyPlaylists(300).then(
+      (items) => ({ items, error: null }),
+      (error: unknown) => ({ items: null, error }),
+    );
     try {
-      const [page, pls] = await Promise.all([
-        api.history(append ? this.items.length : 0, PAGE),
-        append ? Promise.resolve(this.playlists) : api.historyPlaylists(300),
-      ]);
+      const page = await api.history(append ? this.items.length : 0, limit);
+      if (version !== this.loadVersion) return;
       this.items = append ? this.items.concat(page) : page;
-      this.playlists = pls;
-      this.everything = false;
-      this.lastHasMore = page.length === PAGE;
+      this.everything = requestedAll;
+      this.lastHasMore = !requestedAll && page.length === PAGE;
       this.render(this.lastHasMore && !this.query);
+      if (playlists) {
+        const result = await playlists;
+        if (playlistVersion !== this.playlistVersion) return;
+        if (result.items === null) {
+          toast(errorMessage(result.error), 'error');
+          return;
+        }
+        this.playlists = result.items;
+        if (!this.query) this.render(this.lastHasMore);
+      }
     } catch (e) {
-      toast(errorMessage(e), 'error');
+      if (version === this.loadVersion) toast(errorMessage(e), 'error');
     }
   }
 

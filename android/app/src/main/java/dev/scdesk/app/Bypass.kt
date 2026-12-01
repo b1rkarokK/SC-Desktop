@@ -60,12 +60,15 @@ object Bypass {
             if (n <= 0) return
             android.util.Log.i("SCDesk", "bypass: greeting $n bytes, first byte ${buf[0].toInt() and 0xff}")
             val (server, firstReply) = openWithAnswer(host, port, buf.copyOf(n)) ?: return
-            out.write(firstReply)
-            out.flush()
-            val so = server.getOutputStream()
-            val back = thread(isDaemon = true) { pump(server.getInputStream(), out, client, server) }
-            pump(input, so, client, server)
-            back.join(1000)
+            server.use {
+                out.write(firstReply)
+                out.flush()
+                val serverInput = server.getInputStream()
+                val serverOutput = server.getOutputStream()
+                val back = thread(isDaemon = true) { pump(serverInput, out, client, server) }
+                pump(input, serverOutput, client, server)
+                back.join(1000)
+            }
         } catch (e: Exception) {
             android.util.Log.w("SCDesk", "bypass: ${e.javaClass.simpleName} ${e.message}")
         } finally {

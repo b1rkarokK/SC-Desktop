@@ -79,9 +79,10 @@ fun LoginScreen(app: App, onBack: () -> Unit, onQr: () -> Unit, onDone: () -> Un
             Text("Вход в SoundCloud", color = C.text, fontSize = 20.sp)
         }
         Text(status, color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-        if (failed) Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Для аккаунта Google используй QR с компьютера или войди по почте, если у аккаунта есть пароль SoundCloud.", color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Войти по QR с компьютера", color = C.accent, fontSize = 14.sp, modifier = Modifier.pressable(onQr).padding(8.dp))
-            Text("Повторить", color = C.accent, fontSize = 14.sp, modifier = Modifier.pressable { failed = false; status = "Войдите в SoundCloud как обычно"; web?.reload() }.padding(8.dp))
+            if (failed) Text("Повторить", color = C.accent, fontSize = 14.sp, modifier = Modifier.pressable { failed = false; status = "Войдите в SoundCloud как обычно"; web?.reload() }.padding(8.dp))
         }
         DisposableEffect(Unit) {
             onDispose {

@@ -47,6 +47,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -263,6 +265,9 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
     var pickShared by remember { mutableStateOf(false) }
     var trackPage by remember { mutableStateOf(false) }
     var saveTick by remember { mutableIntStateOf(0) }
+    val activeDownloads by Downloads.activeDownloads.collectAsState()
+    val activeDownload = activeDownloads[t.id]
+    val downloaded = remember(t.id, saveTick, activeDownload == null) { Downloads.localFile(t.id) != null }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { if (app.liked.value.isEmpty() && app.store.linked) runCatching { val a = app.link.rpc("liked").getJSONArray("data"); app.liked.value = (0 until a.length()).map { a.getLong(it) }.toSet() } }
     val isLiked = t.id in liked
@@ -285,8 +290,8 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
                 Box(Modifier.size(44.dp), contentAlignment = Alignment.CenterEnd) {
                     Box(Modifier.size(44.dp).pressable { menu = true }, contentAlignment = Alignment.CenterEnd) { SIcon("dots", if (remote != null) C.accent else C.text) }
                     androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        val have = Downloads.localFile(t.id) != null
-                        val busy = Downloads.progressOf(t.id) != null
+                        val have = downloaded
+                        val busy = activeDownload != null
                         androidx.compose.material3.DropdownMenuItem(
                             text = { Text(if (have) "Удалить из скачанного" else if (busy) "Скачивается…" else "Скачать для офлайна", color = C.text) },
                             onClick = {
@@ -354,6 +359,7 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
                 }
             }
             Cover(t.artwork?.replace("-t300x300", "-t500x500"), 320.dp, 28.dp, Modifier.fillMaxWidth().aspectRatio(1f), sharp = true)
+            activeDownload?.let { DownloadProgress(it.fraction) }
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -410,7 +416,16 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
                 Text(fmt(dur), color = C.muted, fontSize = 12.sp)
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).pressable { if (remote == null) app.engine.toggleShuffle() }, contentAlignment = Alignment.Center) { SIcon("shuffle", if (state.shuffle && remote == null) C.accent else C.muted) }
+                if (remote == null) {
+                    Box(
+                        Modifier.size(44.dp).semantics { contentDescription = shuffleLabel(state.shuffle) }.pressable {
+                            app.engine.cycleShuffle { mode ->
+                                android.widget.Toast.makeText(ctx, shuffleLabel(mode), android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { SIcon("shuffle", if (state.shuffle != ShuffleMode.OFF) C.accent else C.muted) }
+                }
                 Box(Modifier.size(52.dp).pressable { if (remote != null) send("prev", null) else app.engine.prev() }, contentAlignment = Alignment.Center) { Icon(Ico.Prev, 32.dp) }
                 Box(Modifier.size(72.dp).clip(if (C.squareButton) RoundedCornerShape(26.dp) else androidx.compose.foundation.shape.CircleShape).background(C.text).pressable { if (remote != null) send(if (shown.playing) "pause" else "play", null) else app.engine.toggle() }, contentAlignment = Alignment.Center) {
                     Icon(if (shown.playing) Ico.Pause else Ico.Play, 40.dp, C.bg)
@@ -483,6 +498,12 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
         }
     }
 }
+
+private fun shuffleLabel(mode: ShuffleMode): String = L.t(when (mode) {
+    ShuffleMode.OFF -> "Перемешивание выключено"
+    ShuffleMode.RANDOM -> "Случайное перемешивание"
+    ShuffleMode.SMART -> "Умное перемешивание"
+})
 
 @Composable
 internal fun DevicesPanel(app: App, shown: Shown, onClose: () -> Unit, onLinkPc: () -> Unit, onEq: () -> Unit, onControl: (String) -> Unit) {

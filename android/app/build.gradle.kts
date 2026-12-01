@@ -16,6 +16,7 @@ android {
         // the release job gives these from the tag (-PappVersion=1.4.0 -PappCode=10400); by hand the defaults apply
         versionCode = (findProperty("appCode") as String?)?.toInt() ?: 2
         versionName = (findProperty("appVersion") as String?) ?: "0.1.1"
+        manifestPlaceholders["appLabel"] = "SC Desk"
     }
 
     // the key of the release: from android/keystore.properties on this machine, from the environment on the CI
@@ -33,6 +34,12 @@ android {
     }
 
     buildTypes {
+        if (providers.gradleProperty("scdeskLocalTest").orNull == "true") {
+            debug {
+                applicationIdSuffix = ".localtest"
+                manifestPlaceholders["appLabel"] = "SC Desk (тест)"
+            }
+        }
         release {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true

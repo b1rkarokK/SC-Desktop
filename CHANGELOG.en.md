@@ -3,6 +3,15 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.2] - 2026-12-01
+
+- Desktop: closing the window can minimize SC Desk to the tray or quit. Remember your choice and change it in Settings.
+- Desktop: shared playlists were removed from Home. History shows tracks while playlists load. Listening stats and lyric search were optimized.
+- Android: download progress appears in the player and Downloads. Set a custom storage limit. Fixed issues with concurrent downloads and saving files.
+- Android: added random and smart shuffle, fixed blurry full-screen artwork and the playback device resetting after choosing this phone. Lyric search can fall back to a linked computer.
+- Android: fixed a crash during SoundCloud sign-in. QR sign-in is now available as soon as the sign-in screen opens.
+- Desktop and Android: My Wave filters more repeats and copies of disliked tracks.
+
 ## [1.5.1] - 2026-10-22
 
 - Phone: "My wave" now plays on the device chosen in "Play on…" (it always played on the phone before) and keeps adding new songs while it plays on the computer.

@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -424,9 +425,11 @@ internal fun LyricsScreen(app: App, shown: Shown, t: Track, onBack: () -> Unit) 
 @Composable
 internal fun DownloadsScreen(app: App, shown: Shown, play: (List<Track>, Int) -> Unit, onBack: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
-    val items = remember(tick) { Downloads.all() }
-    val used = remember(tick) { Downloads.usedBytes() }
-    val limit = app.store.downloadLimitGb * 1_000_000_000L
+    val active by Downloads.activeDownloads.collectAsState()
+    val pending = active.values.toList()
+    val items = remember(tick, active.keys) { Downloads.all() }
+    val used = items.sumOf { it.size }
+    val limit = Downloads.limitBytes(app.store)
     Page(onBack, "Скачанное") {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(C.panel).padding(16.dp)) {
             Text("${fmtSize(used)} из ${app.store.downloadLimitGb} ГБ", color = C.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -435,12 +438,20 @@ internal fun DownloadsScreen(app: App, shown: Shown, play: (List<Track>, Int) ->
             }
             Text("Лимит меняется в настройках", color = C.muted, fontSize = 12.sp)
         }
-        if (items.isEmpty()) {
+        if (items.isEmpty() && pending.isEmpty()) {
             Text("Скачанных треков пока нет. В плеере, в меню «⋮»: «Скачать для офлайна».", color = C.muted, fontSize = 14.sp, modifier = Modifier.padding(20.dp))
         } else {
-            Text("ДЛЯ ОФЛАЙНА", color = C.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp))
             val tracks = items.map { it.track }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+                itemsIndexed(pending, key = { _, download -> "active-${download.track.id}" }) { _, download ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                        Text(download.track.title, color = C.text, fontSize = 14.sp)
+                        DownloadProgress(download.fraction)
+                    }
+                }
+                if (tracks.isNotEmpty()) item {
+                    Text("ДЛЯ ОФЛАЙНА", color = C.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp))
+                }
                 itemsIndexed(tracks, key = { _, t -> t.id }) { i, t ->
                     TrackRow(t.copy(artist = t.artist + " · Загружено · " + fmtSize(items[i].size)), shown.track?.id == t.id, trailing = {
                         // the mark takes the track out of the saved ones
@@ -448,6 +459,16 @@ internal fun DownloadsScreen(app: App, shown: Shown, play: (List<Track>, Int) ->
                     }) { play(tracks, i) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DownloadProgress(fraction: Float) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("Скачивание · ${(fraction * 100).toInt()}%", color = C.muted, fontSize = 12.sp)
+        Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.panel2)) {
+            Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp).background(C.accent))
         }
     }
 }

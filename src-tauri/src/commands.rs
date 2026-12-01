@@ -1945,6 +1945,15 @@ pub fn config_set_ui(app: AppHandle, state: State<'_, AppState>, ui: serde_json:
     Ok(())
 }
 
+#[tauri::command]
+pub async fn main_window_close(app: AppHandle, quit: bool) {
+    if quit {
+        app.exit(0);
+    } else {
+        crate::tray::hide_main(&app);
+    }
+}
+
 /// Effects (speed, reverb, loudness, crossfade): live; `persist` on release of a slider.
 #[tauri::command]
 pub fn fx_set(state: State<'_, AppState>, player: State<'_, Arc<Player>>, fx: crate::config::FxConfig, persist: bool) -> Cmd<()> {

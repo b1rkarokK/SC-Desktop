@@ -67,6 +67,11 @@ export class SettingsView implements View {
   private vpnBox = h('div');
   private storageBox = h('div');
   private systemBox = h('div');
+  private closeMode = h('select', { class: 'input', 'aria-label': T('Действие при закрытии окна') },
+    h('option', { value: 'ask', text: T('Спрашивать') }),
+    h('option', { value: 'tray', text: T('Свернуть в трей') }),
+    h('option', { value: 'quit', text: T('Выйти из SC Desk') }),
+  );
   private themeBox = h('div');
   private langBox = h('div');
   private hotkeysBox = h('div');
@@ -134,7 +139,15 @@ export class SettingsView implements View {
       this.pairing = null;
       void this.renderPhone();
     });
-    onPrefs(() => this.renderTheme());
+    this.closeMode.value = prefs().closeAction ?? 'ask';
+    this.closeMode.addEventListener('change', () => {
+      const value = this.closeMode.value;
+      if (value === 'ask' || value === 'tray' || value === 'quit') updatePrefs((p) => { p.closeAction = value; });
+    });
+    onPrefs((p) => {
+      this.closeMode.value = p.closeAction ?? 'ask';
+      this.renderTheme();
+    });
   }
 
   show(): void {
@@ -863,6 +876,7 @@ export class SettingsView implements View {
         T('Система'),
         row(T('Запускать вместе с системой'), toggle(a, (v) => ((a = v), void save()))),
         row(T('При запуске сворачивать в трей'), toggle(m, (v) => ((m = v), void save()))),
+        row(T('Действие при закрытии окна'), this.closeMode),
         row(
           T('Мгновенный старт защищённых треков'),
           toggle(f, (v) => ((f = v), void save())),

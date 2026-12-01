@@ -314,11 +314,12 @@ internal object CoverCache {
 @Composable
 /** [sharp]: the big player: decoded whole, not halved. */
 fun Cover(url: String?, size: Dp, radius: Dp = 8.dp, modifier: Modifier = Modifier, sharp: Boolean = false) {
-    var bmp by remember(url) { mutableStateOf(url?.let { CoverCache.map.get(it) }) }
-    LaunchedEffect(url) {
-        if (url == null || bmp != null) return@LaunchedEffect
+    val bitmapKey = url?.let { if (sharp) "sharp:$it" else it }
+    var bmp by remember(bitmapKey) { mutableStateOf(bitmapKey?.let { CoverCache.map.get(it) }) }
+    LaunchedEffect(bitmapKey) {
+        if (url == null || bitmapKey == null || bmp != null) return@LaunchedEffect
         bmp = withContext(Dispatchers.IO) {
-            CoverCache.fromDisk(url)?.let { b -> CoverCache.decode(b, sharp)?.let { CoverCache.map.put(url, it); return@withContext it } }
+            CoverCache.fromDisk(url)?.let { b -> CoverCache.decode(b, sharp)?.let { CoverCache.map.put(bitmapKey, it); return@withContext it } }
             // the picture is on i1..i4 alike: when one of them does not answer (a provider closes some addresses), the next
             val hosts = if (url.contains("://i1.sndcdn.com/")) (listOf(CoverCache.mirror) + listOf("i1", "i2", "i3", "i4")).distinct() else listOf(null)
             for (h in hosts) {
@@ -332,7 +333,7 @@ fun Cover(url: String?, size: Dp, radius: Dp = 8.dp, modifier: Modifier = Modifi
                     }
                     if (got != null) {
                         if (h != null) CoverCache.mirror = h
-                        CoverCache.map.put(url, got)
+                        CoverCache.map.put(bitmapKey, got)
                         return@withContext got
                     }
                 } catch (e: Exception) {

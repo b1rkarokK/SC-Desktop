@@ -15,7 +15,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { initDeepLinks } from './ui/deeplink';
 import { router } from './ui/router';
 import { store } from './ui/store';
-import { TitleBar } from './ui/titlebar';
+import { requestMainClose, TitleBar } from './ui/titlebar';
 import { updates } from './ui/update_dialog';
 import { initHotkeys } from './ui/hotkeys';
 import { initPreview } from './ui/preview';
@@ -46,6 +46,7 @@ async function boot(): Promise<void> {
   eq.init(cfg.eq, cfg.fx, (open, enabled) => bar.setEqActive(open, enabled));
 
   await Promise.all([
+    listen('window:close-requested', () => void requestMainClose()),
     listen<PlayerSnapshot>('player:state', (e) => store.setSnapshot(e.payload)),
     listen<Track>('player:track', (e) => {
       clock.reset(0);

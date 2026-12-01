@@ -79,9 +79,30 @@ internal fun SettingsScreen(app: App, onEq: () -> Unit, onUnlinked: () -> Unit, 
         }
         "downloads" -> Page({ sub = null }, "Скачанное") {
             var gb by remember { mutableIntStateOf(app.store.downloadLimitGb) }
-            Column(Modifier.padding(16.dp)) {
+            var custom by remember { mutableStateOf(gb.toString()) }
+            val presets = listOf(1, 2, 5, 10)
+            val customGb = custom.toIntOrNull()?.takeIf { it > 0 }
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Text("Сколько места можно отдать скачанным трекам", color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
-                Segments(listOf("1 ГБ", "2 ГБ", "5 ГБ", "10 ГБ"), listOf(1, 2, 5, 10).indexOf(gb).coerceAtLeast(0)) { gb = listOf(1, 2, 5, 10)[it]; app.store.downloadLimitGb = gb }
+                Segments(listOf("1 ГБ", "2 ГБ", "5 ГБ", "10 ГБ"), presets.indexOf(gb)) {
+                    gb = presets[it]
+                    custom = gb.toString()
+                    app.store.downloadLimitGb = gb
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = custom,
+                    onValueChange = { custom = it.filter { digit -> digit in '0'..'9' }.take(10) },
+                    label = { Text("Свой лимит, ГБ") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                )
+                if (customGb != null && customGb != gb) {
+                    BigButton("Сохранить", true) {
+                        gb = customGb
+                        app.store.downloadLimitGb = gb
+                    }
+                }
                 var wifi by remember { mutableStateOf(app.store.downloadWifiOnly) }
                 Toggle("Только по Wi-Fi", "«Скачать все» не тратит мобильный интернет", wifi) { wifi = it; app.store.downloadWifiOnly = it }
                 Text("Качество: как у потока SoundCloud (AAC, если он есть, иначе MP3). Занято: ${fmtSize(Downloads.usedBytes())}.", color = C.faint, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
