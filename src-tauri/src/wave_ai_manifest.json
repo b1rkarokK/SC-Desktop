@@ -1,0 +1,30 @@
+{
+  "source": "laion/clap-htsat-unfused",
+  "revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a",
+  "files": [
+    {
+      "id": "clap_int8",
+      "file": "clap-audio-int8.onnx",
+      "bytes": 34168043,
+      "sha256": "90766d7eeff09aa60f98a1d99443e7e704aeb1b82da097534a117d7dacc01666"
+    },
+    {
+      "id": "clap_fp16",
+      "file": "clap-audio-fp16.onnx",
+      "bytes": 60268712,
+      "sha256": "246714024129a8a859289832c394ee0da1e99bd0de4e7d74593753656d631e01"
+    },
+    {
+      "id": "clap_fp32",
+      "file": "clap-audio-fp32.onnx",
+      "bytes": 117396469,
+      "sha256": "241e3769f92a326c5a8fac4f1eb40adbebd26ccff1d9fd6ef5a79c83e08d640f"
+    },
+    {
+      "id": "runtime",
+      "file": "onnxruntime-1.22.1.dll",
+      "bytes": 14854688,
+      "sha256": "c7151fd9844ad7c7d18525f1177e9ef62d91e4a6ac3583d0be700554a2b2b1d6"
+    }
+  ]
+}

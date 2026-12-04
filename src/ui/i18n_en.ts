@@ -13,7 +13,10 @@ export const EN_PLURAL: Record<string, [string, string]> = {
   'действие уйдёт': ['action goes', 'actions go'],
 };
 
+import { WAVE_EN } from './wave_i18n_en';
+
 export const EN: Record<string, string> = {
+  ...WAVE_EN,
   // ------------------------------------------------------------ interface
   ' · по словам': ' · word by word',
   ' · по строкам': ' · line by line',

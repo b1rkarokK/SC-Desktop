@@ -1209,6 +1209,28 @@ select {
   display: none;
 }
 
+.wave-settings { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
+.wave-model-list { display: flex; flex-direction: column; gap: 8px; }
+.wave-model-entry { position: relative; display: flex; align-items: center; gap: 8px; }
+.wave-model-choice { display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
+.wave-model-choice:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.wave-model-choice.is-selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.wave-model-choice:disabled { cursor: default; opacity: 1; }
+.wave-model-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wave-model-radio { flex: none; width: 15px; height: 15px; margin-top: 3px; border: 1px solid var(--muted); border-radius: 50%; }
+.is-selected .wave-model-radio { border: 4px solid var(--accent); }
+.wave-model-copy { display: flex; flex-direction: column; min-width: 0; gap: 6px; line-height: 1.45; }
+.wave-model-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wave-model-badge { font-size: 10px; font-weight: 500; border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; color: var(--muted); }
+.wave-model-file { color: var(--muted); font-variant-numeric: tabular-nums; }
+.wave-model-remove { flex: none; }
+.wave-model-progress:empty { display: none; }
+.wave-model-progress-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.wave-model-progress progress { display: block; width: 100%; height: 5px; margin-top: 8px; accent-color: var(--accent); }
+.wave-model-error { color: var(--text); font-size: 12px; }
+.wave-settings .input { max-width: 250px; }
+@media (max-width: 900px) { .wave-model-entry { flex-wrap: wrap; } .wave-settings .set-row { flex-wrap: wrap; } }
+
 @media (max-width: 760px) {
   .set-layout {
     flex-direction: column;

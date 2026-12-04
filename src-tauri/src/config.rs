@@ -123,6 +123,7 @@ pub struct AppConfig {
     pub eq_by_device: std::collections::BTreeMap<String, EqConfig>,
     /// «Моя волна» without liked tracks and their re-uploads
     pub wave_no_liked: bool,
+    pub wave_ai: crate::wave_ai::WaveSettings,
     /// Windows notification when a followed artist posts a new track
     #[serde(default = "yes")]
     pub notify_new: bool,
@@ -166,6 +167,7 @@ impl Default for AppConfig {
             eq_per_device: true,
             eq_by_device: Default::default(),
             wave_no_liked: true,
+            wave_ai: Default::default(),
             notify_new: true,
             output_device: None,
             notify_rooms: true,

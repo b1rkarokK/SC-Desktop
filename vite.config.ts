@@ -11,7 +11,7 @@ export default defineConfig({
     // explicit IPv4: on Windows "localhost" may resolve to ::1 only and Tauri never connects
     host: host || '127.0.0.1',
     hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,
-    watch: { ignored: ['**/src-tauri/**'] },
+    watch: { ignored: ['**/src-tauri/**', '**/.tools/**'] },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_'],
   build: {

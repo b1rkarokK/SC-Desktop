@@ -382,6 +382,10 @@ impl HttpClient {
         Ok(hex::encode(hash.finalize()))
     }
 
+    /// Bounded model download. The caller owns cancellation and atomic installation.
+    pub async fn download_file_progress(&self, url: &str, path: &std::path::Path, expected: u64, progress: impl FnMut(u64)) -> AppResult<String> {
+        crate::wave_download::download(&self.client, &self.id.user_agent, url, path, expected, progress).await
+    }
     /// A plain GET with this user agent (a VPN panel answers by the client it sees).
     pub async fn get_text_ua(&self, url: &str, ua: &str, extra: &[(&str, &str)]) -> AppResult<String> {
         let mut req = self.client.get(url).header("user-agent", ua);

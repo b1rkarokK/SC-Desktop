@@ -12,7 +12,7 @@ use std::{
     collections::{HashSet, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -23,6 +23,7 @@ use crate::{api::soundcloud::{ScTrack, SoundCloud}, db::cache::Db};
 const SEGMENTS: usize = 3;
 /// clips in one run, and in any hour
 const PER_RUN: usize = 8;
+#[cfg(test)]
 const PER_HOUR: usize = 12;
 /// a clip that takes longer than this (a slow link) is dropped
 const CLIP_TIMEOUT: Duration = Duration::from_secs(25);
@@ -32,6 +33,9 @@ const BREATH: Duration = Duration::from_millis(1500);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static DONE: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
 static FAILED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+
+struct RunningGuard;
+impl Drop for RunningGuard { fn drop(&mut self) { RUNNING.store(false, Ordering::SeqCst); } }
 
 /// Whether another clip fits in the hour; counts it when it does.
 fn allow(window: &mut VecDeque<Instant>, now: Instant, per_hour: usize) -> bool {
@@ -58,6 +62,8 @@ fn remember_failure(id: u64) {
     set.insert(id);
 }
 
+pub fn clear_failures() { *FAILED.lock().unwrap_or_else(|p|p.into_inner()) = None; }
+
 /// Runs `f` on this (blocking-pool) thread at the lowest priority, then puts the priority back.
 #[cfg(windows)]
 fn at_low_priority<T>(f: impl FnOnce() -> T) -> T {
@@ -76,28 +82,60 @@ fn at_low_priority<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Listens to up to `PER_RUN` of `candidates` (best first) in the background. Returns at once.
-pub fn warm(sc: SoundCloud, db: Db, candidates: Vec<ScTrack>) {
+pub fn warm(sc: SoundCloud, db: Db, candidates: Vec<ScTrack>, settings: crate::wave_ai::WaveSettings, ai: Arc<crate::wave_ai::WaveAi>, embeddings: &HashSet<u64>) {
+    if !settings.background || crate::autopause::busy() { return; }
+    let neural = settings.model != "basic" && ai.ready(&settings.model);
+    let key = crate::wave_ai::cache_key(&settings.model);
+    let epoch = ai.generation.load(Ordering::SeqCst);
+    let mut seen = HashSet::new();
     let todo: Vec<ScTrack> = candidates
         .into_iter()
-        .filter(|t| crate::audio_feat::get(t.id).is_none() && !failed_before(t.id) && t.is_fully_playable())
+        .filter(|t| seen.insert(t.id) && (crate::audio_feat::get(t.id).is_none() || neural && !embeddings.contains(&t.id)) && !failed_before(t.id) && t.is_fully_playable())
         .take(PER_RUN)
         .collect();
     if todo.is_empty() || RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     tauri::async_runtime::spawn(async move {
+        let _running = RunningGuard;
+        if crate::autopause::busy() || ai.generation.load(Ordering::SeqCst) != epoch { return; }
+        let used = DONE.lock().unwrap_or_else(|p|p.into_inner()).iter().filter(|t|t.elapsed() <= Duration::from_secs(3600)).count();
+        if used >= settings.clips_per_hour { return; }
+        let mut engine = if neural {
+            let (dir, id) = (ai.dir.clone(), settings.model.clone());
+            let loaded = tokio::task::spawn_blocking(move || at_low_priority(|| crate::clap_audio::Engine::open(&dir, &id))).await;
+            if ai.generation.load(Ordering::SeqCst) != epoch { return; }
+            match loaded {
+                Ok(Ok(engine)) => { ai.set_error(None); Some(engine) },
+                other => { tracing::warn!(error=?other.err(), "wave CLAP could not load"); ai.set_error(Some("Анализ звучания недоступен. Используется базовый подбор; скачайте модель заново.".into())); None },
+            }
+        } else { None };
         let mut got = 0;
         for t in todo {
             // never in the way of a game or a call
-            if crate::autopause::busy() {
+            if crate::autopause::busy() || ai.generation.load(Ordering::SeqCst) != epoch {
                 break;
             }
-            if !allow(&mut DONE.lock().unwrap_or_else(|e| e.into_inner()), Instant::now(), PER_HOUR) {
+            if !allow(&mut DONE.lock().unwrap_or_else(|e| e.into_inner()), Instant::now(), settings.clips_per_hour) {
                 break;
             }
             match tokio::time::timeout(CLIP_TIMEOUT, sc.download_clip(&t, SEGMENTS)).await {
                 Ok(Ok(bytes)) => {
-                    let feat = tokio::task::spawn_blocking(move || at_low_priority(|| crate::audio_feat::compute(&bytes))).await.ok().flatten();
+                    if crate::autopause::busy() || ai.generation.load(Ordering::SeqCst) != epoch { break; }
+                    let running_engine = engine.take();
+                    let computed = tokio::task::spawn_blocking(move || at_low_priority(|| {
+                        let feat = crate::audio_feat::compute(&bytes);
+                        let mut engine = running_engine;
+                        let embedding = engine.as_mut().and_then(|e| match e.compute(&bytes) {
+                            Ok(v) => Some(v), Err(error) => { tracing::debug!(%error, "wave CLAP clip failed"); None }
+                        });
+                        (feat, embedding, engine)
+                    })).await;
+                    let Ok((feat, embedding, next_engine)) = computed else { break; };
+                    engine = next_engine;
+                    let _memory = ai.memory.lock().await;
+                    if ai.generation.load(Ordering::SeqCst) != epoch { break; }
+                    if let Some(v) = embedding { let _ = db.wave_embedding_put(key.clone(), t.id, v).await; }
                     match feat {
                         Some(f) => {
                             crate::audio_feat::put(t.id, f);
@@ -107,7 +145,7 @@ pub fn warm(sc: SoundCloud, db: Db, candidates: Vec<ScTrack>) {
                         None => remember_failure(t.id),
                     }
                 }
-                _ => remember_failure(t.id),
+                _ => { if ai.generation.load(Ordering::SeqCst) == epoch { remember_failure(t.id); } },
             }
             tokio::time::sleep(BREATH).await;
         }

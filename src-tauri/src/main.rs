@@ -52,6 +52,11 @@ mod smtc;
 mod news;
 mod upload;
 mod wave;
+mod wave_ai;
+mod wave_core;
+mod wave_cache;
+mod wave_download;
+mod clap_audio;
 mod wave_vibe;
 mod wave_ear;
 mod wave_model;
@@ -297,6 +302,12 @@ fn main() {
             commands::player_position,
             commands::player_upcoming,
             commands::wave_start,
+            wave_ai::wave_settings_get,
+            wave_ai::wave_settings_set,
+            wave_ai::wave_model_select,
+            wave_ai::wave_model_cancel,
+            wave_ai::wave_model_delete,
+            wave_ai::wave_memory_clear,
             commands::wave_start_from,
             commands::wave_start_playlist,
             commands::playlist_add_track,

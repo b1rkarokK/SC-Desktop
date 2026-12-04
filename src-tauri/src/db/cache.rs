@@ -121,6 +121,14 @@ CREATE TABLE IF NOT EXISTS audio_feat (
     v        BLOB    NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS wave_embeddings (
+    model TEXT NOT NULL,
+    track_id INTEGER NOT NULL,
+    embedding BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (model, track_id)
+);
+
 CREATE TABLE IF NOT EXISTS stream_log (at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS stream_log_at ON stream_log(at);
 
@@ -1007,6 +1015,19 @@ impl Db {
     }
 
     // --------------------------------------------------------------- kv
+
+    pub async fn wave_embeddings(&self, model: String) -> AppResult<std::collections::HashMap<u64, Vec<f32>>> {
+        self.run(move |c| crate::wave_cache::get(c, &model)).await
+    }
+    pub async fn wave_embedding_put(&self, model: String, id: u64, v: Vec<f32>) -> AppResult<()> {
+        self.run(move |c| crate::wave_cache::put(c, &model, id, &v)).await
+    }
+    pub async fn wave_memory_stats(&self) -> AppResult<(u64, u64)> {
+        self.run(|c| crate::wave_cache::stats(c)).await
+    }
+    pub async fn wave_memory_clear(&self) -> AppResult<()> {
+        self.run(|c| crate::wave_cache::clear(c)).await
+    }
 
     pub async fn kv_get<T: serde::de::DeserializeOwned + Send + 'static>(&self, key: &str) -> AppResult<Option<(T, i64)>> {
         let key = key.to_owned();

@@ -71,6 +71,28 @@ export type NetMode = 'direct' | 'proxy';
 export type Mood = 'normal' | 'fresh' | 'familiar';
 export type Vibe = 'any' | 'calm' | 'energetic' | 'sad' | 'happy' | 'aggressive' | 'romantic' | 'party' | 'focus' | 'night';
 
+export type WaveModel = 'basic' | 'clap_int8' | 'clap_fp16' | 'clap_fp32';
+export interface WaveSettings {
+  model: WaveModel;
+  keep_models: boolean;
+  background: boolean;
+  clips_per_hour: number;
+  sound_weight: number;
+  discovery: number;
+  max_per_artist: number;
+  recent_tracks: number;
+}
+export interface WaveSettingsStatus {
+  settings: WaveSettings;
+  models: { id: WaveModel; bytes: number; installed: boolean }[];
+  effective_model: WaveModel;
+  runtime_bytes: number;
+  progress: { model: WaveModel; received: number; total: number; cancelling: boolean } | null;
+  error: string | null;
+  memory_tracks: number;
+  memory_bytes: number;
+}
+
 export interface PlayerSnapshot {
   track: Track | null;
   playing: boolean;
@@ -489,6 +511,12 @@ export const api = {
   upcoming: (limit: number) => invoke<Track[]>('player_upcoming', { limit }),
 
   waveStart: () => invoke<number>('wave_start'),
+  waveSettingsGet: () => invoke<WaveSettingsStatus>('wave_settings_get'),
+  waveSettingsSet: (settings: WaveSettings) => invoke<void>('wave_settings_set', { settings }),
+  waveModelSelect: (model: WaveModel) => invoke<void>('wave_model_select', { model }),
+  waveModelCancel: () => invoke<void>('wave_model_cancel'),
+  waveModelDelete: (model: WaveModel) => invoke<void>('wave_model_delete', { model }),
+  waveMemoryClear: () => invoke<void>('wave_memory_clear'),
   waveStartFrom: (trackId: number | null, artistId: number | null) =>
     invoke<number>('wave_start_from', { trackId, artistId }),
   waveStartPlaylist: (playlistId: number) => invoke<number>('wave_start_playlist', { playlistId }),

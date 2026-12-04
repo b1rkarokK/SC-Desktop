@@ -14,6 +14,7 @@ import { btn, viewHead, type View } from './common';
 import { mb } from './profile';
 import { currentLang, setLang, T, type Lang } from '../i18n';
 import qrcode from 'qrcode-generator';
+import { WaveSettingsPanel } from './wave_settings';
 import { HOTKEY_ACTIONS, hotkeys, recorder, resetCombos, setInGames, setMiniClickSecs } from '../hotkeys';
 
 function toggle(on: boolean, onChange: (v: boolean) => void): HTMLButtonElement {
@@ -75,6 +76,7 @@ export class SettingsView implements View {
   private themeBox = h('div');
   private langBox = h('div');
   private hotkeysBox = h('div');
+  private wavePanel = new WaveSettingsPanel();
 
   constructor() {
     // categories: a list on the left, one category's settings on the right (the last one is remembered)
@@ -82,6 +84,7 @@ export class SettingsView implements View {
       ['account', T('Аккаунт'), [this.account]],
       ['look', T('Внешний вид'), [this.themeBox, this.langBox]],
       ['keys', T('Клавиши'), [this.hotkeysBox]],
+      ['wave', T('Моя волна'), [this.wavePanel.el]],
       ['lyrics', T('Тексты'), [this.lyricsBox]],
       ['net', T('Сеть'), [this.netBox]],
       ['apps', T('Интеграции'), [this.phoneBox, this.discordBox]],
@@ -104,6 +107,7 @@ export class SettingsView implements View {
         pages.get(k)!.hidden = k !== id;
       }
       panes.scrollTop = 0;
+      if (id === 'wave') void this.wavePanel.refresh();
       try {
         localStorage.setItem('scdesk.settings.cat', id);
       } catch {
@@ -151,6 +155,7 @@ export class SettingsView implements View {
   }
 
   show(): void {
+    void this.wavePanel.refresh();
     void listen('lyrics:index', () => void this.refreshIndex());
     this.renderAccount();
     this.renderTheme();

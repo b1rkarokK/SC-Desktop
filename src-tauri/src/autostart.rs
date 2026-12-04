@@ -17,12 +17,16 @@ use crate::{
 
 const DEV: bool = cfg!(debug_assertions);
 
+fn test_copy(app: &AppHandle) -> bool {
+    DEV || crate::secrets::profile().is_some() || app.config().identifier.ends_with(".dev") || app.config().identifier.ends_with("-test")
+}
+
 pub fn is_enabled(app: &AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
 pub fn set(app: &AppHandle, enabled: bool) -> AppResult<()> {
-    if DEV {
+    if test_copy(app) {
         return Err(AppError::Other(
             "В тестовой (отладочной) версии автозапуск не меняется — проверьте в установленной программе".into(),
         ));
@@ -44,7 +48,8 @@ pub fn set(app: &AppHandle, enabled: bool) -> AppResult<()> {
 
 /// Called once at startup.
 pub fn sync(app: &AppHandle) {
-    if DEV {
+    // Test profiles must never replace the installed copy's startup entry.
+    if test_copy(app) {
         return;
     }
     let state = app.state::<AppState>();

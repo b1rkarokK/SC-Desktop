@@ -42,8 +42,6 @@ const PROFILE_SIZE: u32 = 1500;
 const SEEDS_PER_BATCH: usize = 5;
 const RECENT_SEED_MEMORY: usize = 40;
 const RELATED_TTL_SECS: i64 = 12 * 3600;
-const RECENT_PLAYS_EXCLUDED: u32 = 300;
-const MAX_PER_ARTIST: usize = 2;
 const MIN_DURATION_MS: u64 = 30_000;
 const MAX_DURATION_MS: u64 = 15 * 60_000;
 
@@ -103,6 +101,12 @@ pub struct WaveState {
 }
 
 impl WaveState {
+    pub fn clear_session(&self) {
+        self.recent_seeds.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.recent_artists.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.reasons.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        *self.session.lock().unwrap_or_else(|p| p.into_inner()) = Session::default();
+    }
     pub fn context(&self) -> Option<std::sync::Arc<WaveContext>> {
         self.context.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -442,7 +446,8 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
     }
     let disliked_artists: HashSet<u64> = state.db.disliked_artists().await?.into_iter().map(|a| a.user_id).collect();
     let disliked_tracks = state.db.disliked_track_ids().await?;
-    let recent = state.db.recent_plays(RECENT_PLAYS_EXCLUDED).await?;
+    let settings = state.config.get().wave_ai;
+    let recent = state.db.recent_plays(settings.recent_tracks).await?;
     let signals = state.db.wave_signals(SIGNALS_USED).await?;
     // how every play went (listening.rs): heard to the end, left at 3 seconds, played again and again
     let listen_agg: HashMap<u64, crate::listening::Agg> =
@@ -523,6 +528,24 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
         Model::train(&samples, Some(crate::wave_model::context(hour, weekday)))
     };
     let model_ms = trained_at.elapsed().as_millis() as u64;
+    let mut embeddings = if settings.model != "basic" && state.wave_ai.ready(&settings.model) {
+        state.db.wave_embeddings(crate::wave_ai::cache_key(&settings.model)).await.unwrap_or_default()
+    } else { HashMap::new() };
+    let current_embeddings: HashSet<u64> = embeddings.keys().copied().collect();
+    if settings.model != "basic" && state.wave_ai.ready(&settings.model) {
+        // Same CLAP space: retain previous evidence immediately after a precision switch.
+        // The warmer gradually replaces fallback vectors with the selected variant's output.
+        for id in crate::wave_ai::MODELS.iter().filter(|&&id| id != "basic" && id != settings.model) {
+            if let Ok(previous) = state.db.wave_embeddings(crate::wave_ai::cache_key(id)).await {
+                for (id,v) in previous { embeddings.entry(id).or_insert(v); }
+            }
+        }
+    }
+    let positives: Vec<u64> = if ctx_tracks.is_empty() {
+        liked.iter().map(|t|t.id).chain(signals.iter().filter(|(_,s)|*s == LISTENED).map(|(t,_)|t.id)).collect()
+    } else { ctx_tracks.iter().map(|t|t.id).collect() };
+    let negatives = disliked_full.iter().map(|t|t.id).chain(signals.iter().filter(|(_,s)|*s == SKIPPED).map(|(t,_)|t.id)).collect();
+    let sound_taste = crate::wave_ai::SoundTaste::new(embeddings, positives, negatives, settings.sound_weight);
     let mut rng = StdRng::from_entropy();
     let mood = gen.mood.map(String::from).unwrap_or_else(|| state.wave.mood());
     // the chosen mood belongs to the wave itself, not to Smart Shuffle (which names its own)
@@ -805,6 +828,8 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
                 * broad
                 * profile.feedback_factor(&t)
                 * model.as_ref().map_or(1.0, |m| m.factor(&t, explore))
+                * sound_taste.factor(t.id)
+                * if known_artist { 1.5 - f64::from(settings.discovery) / 100.0 } else { 0.5 + f64::from(settings.discovery) / 100.0 }
                 * session
                 * fit
                 * dislike_profile.as_ref().map_or(1.0, |d| {
@@ -862,7 +887,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
                 continue;
             }
             let c = per_artist.entry(t.artist_id()).or_default();
-            if *c < MAX_PER_ARTIST {
+            if *c < settings.max_per_artist {
                 *c += 1;
                 chosen_keys.push(k);
                 out.push(t);
@@ -872,7 +897,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
     };
 
     // the best of what is not chosen now: they come up again, and by then their sound is known (wave_ear.rs)
-    let mut runners: Vec<(f64, ScTrack)> = scored.iter().filter(|(_, t)| crate::audio_feat::get(t.id).is_none()).cloned().collect();
+    let mut runners: Vec<(f64, ScTrack)> = scored.iter().filter(|(_, t)| crate::audio_feat::get(t.id).is_none() || !sound_taste.embeddings.contains_key(&t.id)).cloned().collect();
     runners.sort_by(|a, b| b.0.total_cmp(&a.0));
     let fresh = take_capped(weighted_order(scored, &mut rng), fresh_n);
     let familiar_pool: Vec<(f64, ScTrack)> = if ctx_tracks.is_empty() {
@@ -908,9 +933,15 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
     // warm the runners-up in the background (a few clips, low priority, never in the way: see wave_ear.rs)
     {
         let taken: HashSet<u64> = fresh.iter().chain(familiar.iter()).map(|t| t.id).collect();
-        let pool: Vec<ScTrack> = runners.into_iter().map(|(_, t)| t).filter(|t| !taken.contains(&t.id)).take(24).collect();
+        let mut pool: Vec<ScTrack> = Vec::new();
+        let references: Vec<ScTrack> = if ctx_tracks.is_empty() { liked.iter().take(24).cloned().collect() } else { ctx_tracks.iter().take(24).cloned().collect() };
+        let candidates: Vec<ScTrack> = fresh.iter().chain(familiar.iter()).cloned().chain(runners.into_iter().map(|(_,t)|t).filter(|t| !taken.contains(&t.id))).take(24).collect();
+        for i in 0..references.len().max(candidates.len()) {
+            if let Some(t) = references.get(i) { pool.push(t.clone()); }
+            if let Some(t) = candidates.get(i) { pool.push(t.clone()); }
+        }
         if let Ok(sc) = state.sc() {
-            crate::wave_ear::warm(sc, state.db.clone(), pool);
+            crate::wave_ear::warm(sc, state.db.clone(), pool, settings.clone(), state.wave_ai.clone(), &current_embeddings);
         }
     }
 
