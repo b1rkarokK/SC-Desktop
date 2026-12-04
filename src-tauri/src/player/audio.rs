@@ -42,10 +42,20 @@ pub enum AudioCmd {
     /// `gain`: loudness normalization of this track; `fade`: crossfade from
     /// the playing track over that long
     /// `start_ms` / `end_ms`: where the sound really starts and ends (silence around it is skipped)
-    Load { data: Arc<Vec<u8>>, generation: u64, gain: f32, duration_ms: u64, fade: Option<Duration>, start_ms: u64, end_ms: Option<u64> },
+    Load {
+        data: Arc<Vec<u8>>,
+        generation: u64,
+        gain: f32,
+        duration_ms: u64,
+        fade: Option<Duration>,
+        start_ms: u64,
+        end_ms: Option<u64>,
+    },
     /// crossfade length (0 = off): `NearEnd` is reported that long before the end
     Crossfade(Duration),
-    Replay { generation: u64 },
+    Replay {
+        generation: u64,
+    },
     Play,
     Pause,
     Stop,
@@ -58,20 +68,34 @@ pub enum AudioCmd {
     /// play to this output device (None: the system's default, followed as it changes)
     Device(Option<String>),
     /// a short listen to another track over the playing one (which goes quiet meanwhile), from `at`
-    Preview { data: Arc<Vec<u8>>, at: Duration },
+    Preview {
+        data: Arc<Vec<u8>>,
+        at: Duration,
+    },
     PreviewStop,
 }
 
 #[derive(Debug)]
 pub enum AudioEvent {
-    Ended { generation: u64 },
+    Ended {
+        generation: u64,
+    },
     /// the crossfade into the next track should start now
-    NearEnd { generation: u64 },
+    NearEnd {
+        generation: u64,
+    },
     /// sound actually started (widget engine: after buffering / DRM licence)
-    Started { generation: u64 },
-    Error { generation: u64, message: String },
+    Started {
+        generation: u64,
+    },
+    Error {
+        generation: u64,
+        message: String,
+    },
     /// the output stream was (re)opened on this device
-    Device { name: String },
+    Device {
+        name: String,
+    },
 }
 
 pub struct AudioHandle {
@@ -106,21 +130,19 @@ pub fn spawn(eq: Arc<EqShared>, fx: Arc<FxShared>) -> AppResult<(AudioHandle, Un
     let pos = position_ms.clone();
     let events = ev_tx.clone();
 
-    thread::Builder::new()
-        .name("audio".into())
-        .spawn(move || {
-            let mut engine = Engine::new(ev_tx, pos, eq, fx);
-            match engine.output() {
-                Ok(_) => {
-                    let _ = init_tx.send(Ok(()));
-                }
-                Err(e) => {
-                    let _ = init_tx.send(Err(e));
-                    return;
-                }
+    thread::Builder::new().name("audio".into()).spawn(move || {
+        let mut engine = Engine::new(ev_tx, pos, eq, fx);
+        match engine.output() {
+            Ok(_) => {
+                let _ = init_tx.send(Ok(()));
             }
-            engine.run(rx);
-        })?;
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
+        }
+        engine.run(rx);
+    })?;
 
     match init_rx.recv() {
         Ok(Ok(())) => Ok((AudioHandle { tx, position_ms, events }, ev_rx)),
@@ -141,6 +163,7 @@ impl AsRef<[u8]> for SharedBytes {
 
 struct Engine {
     stream: Option<(OutputStream, OutputStreamHandle)>,
+    master: Option<Arc<rodio::dynamic_mixer::DynamicMixerController<f32>>>,
     sink: Option<Sink>,
     current: Option<Arc<Vec<u8>>>,
     generation: u64,
@@ -209,6 +232,7 @@ impl Engine {
             names: std::sync::Mutex::new(None),
             ticks: 0,
             stream: None,
+            master: None,
             sink: None,
             current: None,
             generation: 0,
@@ -238,7 +262,7 @@ impl Engine {
                 Some(t) => match rx.recv_timeout(t) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => {
-                        if !playing {
+                        if !playing && self.preview.is_none() {
                             self.release_device();
                         }
                         None
@@ -261,7 +285,15 @@ impl Engine {
 
     fn apply(&mut self, cmd: AudioCmd) {
         match cmd {
-            AudioCmd::Load { data, generation, gain, duration_ms, fade, start_ms, end_ms } => {
+            AudioCmd::Load {
+                data,
+                generation,
+                gain,
+                duration_ms,
+                fade,
+                start_ms,
+                end_ms,
+            } => {
                 self.kill_preview();
                 self.generation = generation;
                 self.current = Some(data);
@@ -299,7 +331,10 @@ impl Engine {
                 *self.names.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 // playing: move to the new device at the same place
                 if self.stream.is_some() && self.target_device() != self.device {
-                    let (pos, paused) = self.sink.as_ref().map_or((None, false), |s| (Some(self.with_extra(s.get_pos())), s.is_paused()));
+                    let (pos, paused) = self
+                        .sink
+                        .as_ref()
+                        .map_or((None, false), |s| (Some(self.with_extra(s.get_pos())), s.is_paused()));
                     self.stream = None;
                     if self.sink.is_some() {
                         self.start(pos, paused);
@@ -365,7 +400,8 @@ impl Engine {
                     Ok(h) => h,
                     Err(e) => return tracing::warn!(error = %e, "preview: no device"),
                 };
-                let (Ok(src), Ok(sink)) = (super::decode::open(data), Sink::try_new(&handle)) else { return };
+                let Ok(src) = super::decode::open(data) else { return };
+                let sink = mixed_sink(&handle);
                 sink.set_volume(0.0);
                 sink.append(src);
                 let _ = sink.try_seek(at);
@@ -425,7 +461,9 @@ impl Engine {
 
     /// Adds what the speed made of the output time played since the last tick.
     fn track_progress(&mut self) {
-        let Some((out, speed)) = self.sink.as_ref().map(|s| (s.get_pos(), s.speed())) else { return };
+        let Some((out, speed)) = self.sink.as_ref().map(|s| (s.get_pos(), s.speed())) else {
+            return;
+        };
         if let Some(last) = self.last_out {
             // a reading that went back or jumped is a seek or a restart: nothing to add
             if out >= last && out - last < Duration::from_millis(1500) {
@@ -550,7 +588,7 @@ impl Engine {
         self.stream.is_some() && self.target_device() != self.device
     }
 
-    fn output(&mut self) -> Result<OutputStreamHandle, String> {
+    fn output(&mut self) -> Result<Arc<rodio::dynamic_mixer::DynamicMixerController<f32>>, String> {
         if self.device_changed() {
             self.sink = None;
             self.stream = None;
@@ -558,19 +596,25 @@ impl Engine {
         if self.stream.is_none() {
             *self.names.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let target = self.target_device();
-            let pair = match open_named(target.as_deref(), self.preferred.is_some()) {
-                Some(Ok(p)) => p,
+            let (pair, opened) = match open_named(target.as_deref(), self.preferred.is_some()) {
+                Some(Ok(p)) => (p, target),
                 // the picked device refused: the default one
-                _ => OutputStream::try_default().map_err(|e| e.to_string())?,
+                _ => (OutputStream::try_default().map_err(|e| e.to_string())?, default_device_name()),
             };
-            self.device = target;
+            self.device = opened;
             tracing::debug!(device = ?self.device, "audio device opened");
             if let Some(name) = self.device.clone() {
                 let _ = self.events.send(AudioEvent::Device { name });
             }
+            let (channels, rate) = output_format(self.device.as_deref());
+            let (master, mixed) = rodio::dynamic_mixer::mixer::<f32>(channels, rate);
+            // Keep the master alive while the device is open, including pauses.
+            master.add(rodio::source::Zero::<f32>::new(channels, rate));
+            pair.1.play_raw(crate::output_limiter::OutputLimiter::new(mixed)).map_err(|e| e.to_string())?;
+            self.master = Some(master);
             self.stream = Some(pair);
         }
-        Ok(self.stream.as_ref().map(|(_, h)| h.clone()).expect("stream just set"))
+        Ok(self.master.as_ref().expect("master just set").clone())
     }
 
     fn start(&mut self, resume_at: Option<Duration>, paused: bool) {
@@ -586,10 +630,7 @@ impl Engine {
             Ok(d) => d,
             Err(e) => return self.fail(format!("не удалось декодировать: {e}")),
         };
-        let sink = match Sink::try_new(&handle) {
-            Ok(s) => s,
-            Err(e) => return self.fail(format!("sink: {e}")),
-        };
+        let sink = mixed_sink(&handle);
         sink.set_volume(perceptual(self.volume));
         sink.set_speed(self.fx.speed() * self.trim);
         let eq = Equalizer::new(decoder, self.eq.clone());
@@ -615,6 +656,7 @@ impl Engine {
             self.suspended_at = Some(self.with_extra(s.get_pos()));
         }
         self.sink = None;
+        self.master = None;
         if self.stream.take().is_some() {
             tracing::debug!("audio device released (idle)");
         }
@@ -622,14 +664,37 @@ impl Engine {
 
     fn fail(&mut self, message: String) {
         tracing::error!(%message, "playback error");
-        let _ = self.events.send(AudioEvent::Error { generation: self.generation, message });
+        let _ = self.events.send(AudioEvent::Error {
+            generation: self.generation,
+            message,
+        });
     }
+}
+
+fn mixed_sink(master: &Arc<rodio::dynamic_mixer::DynamicMixerController<f32>>) -> Sink {
+    let (sink, source) = Sink::new_idle();
+    master.add(source);
+    sink
+}
+
+fn output_format(name: Option<&str>) -> (u16, u32) {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    let device = name
+        .and_then(|name| host.output_devices().ok()?.find(|d| d.name().is_ok_and(|n| n == name)))
+        .or_else(|| host.default_output_device());
+    device
+        .and_then(|d| d.default_output_config().ok())
+        .map(|c| (c.channels().max(1), c.sample_rate().0.max(1)))
+        .unwrap_or((2, 48_000))
 }
 
 /// Names of every output device the system has.
 pub fn output_device_names() -> Vec<String> {
     use rodio::cpal::traits::{DeviceTrait, HostTrait};
-    let Ok(devices) = rodio::cpal::default_host().output_devices() else { return Vec::new() };
+    let Ok(devices) = rodio::cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = devices.filter_map(|d| d.name().ok()).collect();
     names.sort();
     names.dedup();
@@ -661,5 +726,59 @@ fn perceptual(v: f32) -> f32 {
         0.0
     } else {
         v.powf(1.5)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "opens the real output device at zero volume"]
+    async fn muted_master_plays_seeks_pauses_and_resumes() {
+        let samples: Vec<u8> = (0..96_000)
+            .flat_map(|i| ((i as f32 * std::f32::consts::TAU / 48.0).sin() * 0.2).to_le_bytes())
+            .collect();
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&3u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&192_000u32.to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&32u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&samples);
+        let (handle, mut events) = spawn(EqShared::new(crate::config::EqConfig::default()), FxShared::new(0.0, 1.0, false)).unwrap();
+        handle.send(AudioCmd::Volume(0.0));
+        handle.send(AudioCmd::Load {
+            data: Arc::new(wav),
+            generation: 1,
+            gain: 1.0,
+            duration_ms: 2000,
+            fade: None,
+            start_ms: 0,
+            end_ms: None,
+        });
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(handle.position_ms() > 50, "master mixer did not consume the track");
+        handle.send(AudioCmd::Seek(Duration::from_millis(700)));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(handle.position_ms() >= 700);
+        handle.send(AudioCmd::Pause);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let paused = handle.position_ms();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(handle.position_ms().abs_diff(paused) < 100);
+        handle.send(AudioCmd::Play);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(handle.position_ms() > paused);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, AudioEvent::Error { .. }), "{event:?}");
+        }
+        handle.send(AudioCmd::Stop);
     }
 }

@@ -2,14 +2,10 @@ package dev.scdesk.app
 
 import android.content.ComponentName
 import android.content.Context
-import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -27,10 +23,12 @@ data class PlayState(
     val shuffle: ShuffleMode = ShuffleMode.OFF,
     /** 0 off, 1 the whole queue, 2 one track */
     val repeat: Int = 0,
+    val canUndoQueue: Boolean = false,
 )
 
 /** What the screens and the link talk to: the player of the service (PlaybackService), seen through a controller. */
 class Engine(private val ctx: Context) {
+    private val sessions get() = (ctx.applicationContext as App).playbackSessions
     val state = MutableStateFlow(PlayState())
 
     /** the queue was replaced: true when by the wave (so the wave knows when it is not the one that plays) */
@@ -103,10 +101,7 @@ class Engine(private val ctx: Context) {
         }
     }
 
-    private fun trackOf(item: MediaItem?): Track? = item?.let {
-        val m = it.mediaMetadata
-        Track(it.mediaId.toLongOrNull() ?: return null, m.title?.toString() ?: "", m.artist?.toString() ?: "", m.extras?.getLong("dur") ?: 0, m.artworkUri?.toString())
-    }
+    private fun trackOf(item: MediaItem?): Track? = PlaybackItems.track(item)
 
     private fun refresh() {
         val c = controller ?: return
@@ -125,36 +120,40 @@ class Engine(private val ctx: Context) {
             hasNext = c.hasNextMediaItem(),
             shuffle = shuffleMode,
             repeat = when (c.repeatMode) { Player.REPEAT_MODE_ALL -> 1; Player.REPEAT_MODE_ONE -> 2; else -> 0 },
+            canUndoQueue = sessions.previous != null,
         )
         onChanged?.invoke()
     }
 
-    private fun item(t: Track): MediaItem {
-        // a saved track plays from its file, the others from the stream
-        val local = Downloads.localFile(t.id)
-        return MediaItem.Builder()
-            .setMediaId(t.id.toString())
-            .setUri(if (local != null) Uri.fromFile(local) else Uri.parse("scdesk://${t.id}"))
-            .setMimeType(if (local != null) Downloads.mimeOf(local) else MimeTypes.APPLICATION_M3U8)
-        .setMediaMetadata(
-            MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist)
-                .setArtworkUri(t.artwork?.let(Uri::parse))
-                .setExtras(Bundle().apply { putLong("dur", t.durationMs) })
-                .build(),
-        )
-        .build()
-    }
+    private fun item(t: Track): MediaItem = PlaybackItems.item(t)
 
     fun playQueue(tracks: List<Track>, index: Int = 0, positionMs: Long = 0, play: Boolean = true, wave: Boolean = false) {
         if (tracks.isEmpty()) return
-        onQueueReplaced?.invoke(wave)
         run { c ->
+            sessions.rememberPrevious(c)
+            sessions.wave = wave
+            onQueueReplaced?.invoke(wave)
             c.setMediaItems(tracks.map(::item), index.coerceIn(0, tracks.size - 1), positionMs)
             beforeShuffle = emptyList()
             reorderQueue(c, preserveOriginal = false)
             c.prepare()
             c.playWhenReady = play
+            sessions.save(c)
         }
+    }
+
+    fun undoQueue() = run { c ->
+        val q = sessions.takePrevious() ?: return@run
+        c.pause()
+        sessions.applyFlags(q)
+        onQueueReplaced?.invoke(q.wave)
+        c.setMediaItems(q.tracks.map(::item), q.index, q.position)
+        c.repeatMode = q.repeat
+        c.setPlaybackSpeed(q.speed); speed = q.speed
+        c.playWhenReady = false
+        if (q.playing) { c.prepare(); c.play() }
+        sessions.save(c)
+        refresh()
     }
 
     /** How fast the music plays (the pitch stays), 1 is usual. */
@@ -174,8 +173,12 @@ class Engine(private val ctx: Context) {
     fun remaining(cb: (Int) -> Unit) = run { c -> cb(c.mediaItemCount - c.currentMediaItemIndex - 1) }
 
     /** the smart shuffle is on, and the ids of the songs after the playing one as they stood before it */
-    private var shuffleMode = ShuffleMode.OFF
-    private var beforeShuffle: List<String> = emptyList()
+    private var shuffleMode: ShuffleMode
+        get() = sessions.shuffle
+        set(value) { sessions.shuffle = value }
+    private var beforeShuffle: List<String>
+        get() = sessions.original
+        set(value) { sessions.original = value }
 
     fun cycleShuffle(onChange: (ShuffleMode) -> Unit) = run { c ->
         c.shuffleModeEnabled = false
@@ -187,6 +190,7 @@ class Engine(private val ctx: Context) {
         }
         reorderQueue(c, preserveOriginal = wasShuffled)
         refresh()
+        sessions.save(c)
         onChange(shuffleMode)
     }
 
@@ -214,7 +218,7 @@ class Engine(private val ctx: Context) {
 
     /** The queue (what is played, and from where), given on the main thread. */
     fun queue(cb: (List<Track>, Int) -> Unit) = run { c -> cb((0 until c.mediaItemCount).mapNotNull { trackOf(c.getMediaItemAt(it)) }, c.currentMediaItemIndex) }
-    fun jump(index: Int) = run { it.seekToDefaultPosition(index); it.play() }
+    fun jump(index: Int) = run { it.seekToDefaultPosition(index); if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() }
 
     /** Takes the track at this place out of the queue (not the one that plays). */
     fun removeAt(index: Int) = run { c -> if (index in 0 until c.mediaItemCount && index != c.currentMediaItemIndex) c.removeMediaItem(index) }
@@ -222,8 +226,8 @@ class Engine(private val ctx: Context) {
     /** Takes a track out of the queue (not the one that plays). */
     fun removeId(id: Long) = run { c -> for (i in c.mediaItemCount - 1 downTo 0) if (c.getMediaItemAt(i).mediaId == id.toString() && i != c.currentMediaItemIndex) c.removeMediaItem(i) }
 
-    fun toggle() = run { if (it.isPlaying || it.playWhenReady) it.pause() else it.play() }
-    fun play() = run { it.play() }
+    fun toggle() = run { if (it.isPlaying || it.playWhenReady) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }
+    fun play() = run { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() }
     fun pause() = run { it.pause() }
     fun next() = run { it.seekToNextMediaItem() }
     fun prev() = run { it.seekToPreviousMediaItem() }

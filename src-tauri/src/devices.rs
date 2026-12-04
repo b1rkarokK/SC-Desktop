@@ -446,6 +446,7 @@ impl Devices {
                 match view {
                     Some(v) => json!({
                         "current": v.current,
+                        "can_undo": v.can_undo,
                         "items": v.items.iter().map(|i| json!({ "at": i.at, "t": track_json(&i.track) })).collect::<Vec<_>>(),
                     }),
                     None => json!({ "current": null, "items": [] }),
@@ -725,6 +726,7 @@ impl Devices {
             // a track of the queue picked on the phone: play it now / take it out
             "qplay" => p.queue_play(v["v"].as_u64().unwrap_or(0) as usize),
             "qremove" => p.queue_remove(v["v"].as_u64().unwrap_or(0) as usize),
+            "qundo" => { if let Err(error) = p.undo_queue() { tracing::debug!(%error, "remote queue undo failed"); } },
             _ => {}
         }
     }

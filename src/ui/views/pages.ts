@@ -16,6 +16,7 @@ import { btn, emptyState, sectionTitle, staticTrackList, viewHead, type View } f
 import { T } from '../i18n';
 import { tr } from '../i18n';
 import { playlistEditor } from '../playlist_editor';
+import { trainingExcluded, setTrainingExcluded } from '../wave_training';
 
 function hero(art: HTMLElement, ...meta: (HTMLElement | null)[]): HTMLElement {
   return h('div', { class: 'hero' }, art, h('div', { class: 'hero-meta' }, ...meta));
@@ -275,6 +276,15 @@ export class PlaylistPageView implements View {
           }
         });
         const sub = [p.year, T('{0} {1}', tracks.length, plural(tracks.length, 'трек', 'трека', 'треков')), fmtTime(total)].filter(Boolean).join(' · ');
+        const training = h('button', {type:'button',class:'btn btn-quiet'});
+        const refreshTraining = () => {
+          training.textContent = T(trainingExcluded(p.id) ? 'Вернуть в обучение Волны' : 'Не учитывать в обучении Волны');
+          training.setAttribute('aria-pressed', String(trainingExcluded(p.id)));
+        };
+        training.title = T('Лайки и история этих треков не будут формировать вкус. Треки остаются доступны; запреты исполнителей и «Не нравится» действуют отдельно.');
+        training.addEventListener('click', () => {setTrainingExcluded(p.id,p.title,tracks,!trainingExcluded(p.id));refreshTraining();});
+        refreshTraining();
+        if (trainingExcluded(p.id)) setTrainingExcluded(p.id,p.title,tracks,true);
         // own playlist: «Изменить» → drag to reorder, ✕ to remove, saved on SoundCloud
         const listBox = h('div');
         // a series of parts is one playlist for listening; changing the order is done in its parts
@@ -350,7 +360,7 @@ export class PlaylistPageView implements View {
             h('h2', { class: 'hero-title', dir: 'auto', text: p.title }),
             artist,
             h('div', { class: 'muted small', text: sub }),
-            h('div', { class: 'hero-actions' }, playBtn, shuffleBtn, roomButton(() => tracks), wave, likeAll, saveBtn, editBtn, delBtn, ext),
+            h('div', { class: 'hero-actions' }, playBtn, shuffleBtn, roomButton(() => tracks), wave, likeAll, saveBtn, editBtn, delBtn, ext, training),
           ),
           listBox,
         );

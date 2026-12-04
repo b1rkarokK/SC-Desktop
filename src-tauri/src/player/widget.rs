@@ -182,10 +182,10 @@ impl Widget {
     }
 
     /// Starts `track_id` in the widget (opens the hidden window if needed).
-    pub fn load(&self, track_id: u64, generation: u64) {
+    pub fn load_at(&self, track_id:u64, generation:u64, start_ms:u64) {
         let volume = {
             let mut s = self.lock();
-            *s = St { generation, active: true, volume: s.volume, keep: s.keep, last_use: Some(Instant::now()), ..Default::default() };
+            *s = St { generation, active: true, base_ms:start_ms, volume: s.volume, keep: s.keep, last_use: Some(Instant::now()), ..Default::default() };
             s.volume
         };
         let app = self.app.clone();
@@ -201,7 +201,7 @@ impl Widget {
             tracing::debug!(ms = t0.elapsed().as_millis() as u64, "widget window ready");
             st.lock().unwrap_or_else(|p| p.into_inner()).last_use = Some(Instant::now());
             if let Some(w) = app.get_webview_window(LABEL) {
-                let js = format!("{}\nwindow.scw.load({track_id}, {generation}, {}, 0);", host_script(), widget_volume(volume));
+                let js = format!("{}\nwindow.scw.load({track_id}, {generation}, {}, {start_ms});", host_script(), widget_volume(volume));
                 let _ = w.eval(&js);
             }
             tokio::time::sleep(START_TIMEOUT).await;

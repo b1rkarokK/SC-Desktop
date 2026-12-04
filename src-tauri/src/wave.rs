@@ -68,6 +68,15 @@ pub struct WaveContext {
 }
 
 impl WaveContext {
+    pub fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({"kind":self.kind,"title":self.title,"tracks":self.tracks})
+    }
+    pub fn restore(value:&serde_json::Value) -> Option<Self> {
+        let kind=match value["kind"].as_str()? {"playlist"=>"playlist","album"=>"album","track"=>"track","artist"=>"artist","shuffle"=>"shuffle",_=>return None};
+        let tracks:Vec<ScTrack>=serde_json::from_value(value["tracks"].clone()).ok()?;
+        if tracks.is_empty() || tracks.len()>crate::playback_session::MAX_QUEUE {return None;}
+        Some(Self {kind,title:value["title"].as_str()?.to_owned(),tracks})
+    }
     pub fn label(&self) -> String {
         match self.kind {
             "album" => format!("по альбому «{}»", self.title),
@@ -438,20 +447,24 @@ pub async fn generate(state: &AppState, batch: usize, exclude: &HashSet<u64>) ->
 }
 
 pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64>, gen: Gen) -> AppResult<Vec<TrackDto>> {
-    let liked = state.db.liked_full(PROFILE_SIZE).await?;
+    let training_excluded = crate::wave_preferences::excluded_tracks(&state.config.get().ui);
+    let mut liked = state.db.liked_full(PROFILE_SIZE).await?;
+    let had_likes = !liked.is_empty();
+    liked.retain(|t| !training_excluded.contains(&t.id));
     let ctx = gen.context.clone();
     let ctx_tracks: &[ScTrack] = ctx.as_ref().map_or(&[], |c| &c.tracks);
     if liked.is_empty() && ctx_tracks.is_empty() {
+        if had_likes {return Err(AppError::Other("Все опорные лайки исключены из обучения. Верните нужный плейлист в настройках Волны или запустите Волну по выбранному треку.".into()));}
         return Err(AppError::Other("Нет лайков в кэше: откройте «Лайки» и нажмите «Синхронизировать».".into()));
     }
     let disliked_artists: HashSet<u64> = state.db.disliked_artists().await?.into_iter().map(|a| a.user_id).collect();
     let disliked_tracks = state.db.disliked_track_ids().await?;
     let settings = state.config.get().wave_ai;
     let recent = state.db.recent_plays(settings.recent_tracks).await?;
-    let signals = state.db.wave_signals(SIGNALS_USED).await?;
+    let signals: Vec<_> = state.db.wave_signals(SIGNALS_USED).await?.into_iter().filter(|(t,_)|!training_excluded.contains(&t.id)).collect();
     // how every play went (listening.rs): heard to the end, left at 3 seconds, played again and again
     let listen_agg: HashMap<u64, crate::listening::Agg> =
-        state.db.listens_by_track(8000).await?.into_iter().map(|(id, ls)| (id, crate::listening::aggregate(&ls))).collect();
+        state.db.listens_by_track(8000).await?.into_iter().filter(|(id,_)|!training_excluded.contains(id)).map(|(id, ls)| (id, crate::listening::aggregate(&ls))).collect();
     let listen_tracks: Vec<ScTrack> = state.db.tracks_by_ids(listen_agg.keys().copied().collect()).await?;
     let replay = |id: u64| listen_agg.get(&id).map_or(1.0, crate::listening::replay_weight);
     let liked_ids: HashSet<u64> = liked.iter().map(|t| t.id).collect();
@@ -500,7 +513,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
         }
         // plain plays: a weak yes, with the hour and weekday they happened at
         for (i, (t, hour, weekday)) in state.db.plays_timed(1500).await?.into_iter().enumerate() {
-            if !liked_ids.contains(&t.id) && !listen_agg.contains_key(&t.id) {
+            if !training_excluded.contains(&t.id) && !liked_ids.contains(&t.id) && !listen_agg.contains_key(&t.id) {
                 let ctx = Some(crate::wave_model::context(hour, weekday));
                 samples.push(Sample { track: t, positive: true, weight: g * 0.4 * recency_weight(i) as f32, ctx });
             }
@@ -520,7 +533,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
             samples.push(Sample { track: t.clone(), positive: false, weight: 1.0, ctx: None });
         }
         for t in state.db.sample_unliked(1500).await? {
-            if !liked_ids.contains(&t.id) {
+            if !training_excluded.contains(&t.id) && !liked_ids.contains(&t.id) {
                 samples.push(Sample { track: t, positive: false, weight: 0.5, ctx: None });
             }
         }
@@ -583,13 +596,13 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
     };
 
     // ---- seeds: context tracks or likes, plus what was just listened to the end
-    let listened_now = state.wave.session_listened();
+    let listened_now: Vec<u64> = state.wave.session_listened().into_iter().filter(|id|!training_excluded.contains(id)).collect();
     // a context wave snowballs: what it already played seeds it further, or a
     // wave around a single track runs dry after the first batch
     let played: Vec<ScTrack> = if ctx_tracks.is_empty() {
         Vec::new()
     } else {
-        let ids: Vec<u64> = exclude.iter().filter(|id| !ctx_ids.contains(id)).take(80).copied().collect();
+        let ids: Vec<u64> = exclude.iter().filter(|id| !ctx_ids.contains(id) && !training_excluded.contains(id)).take(80).copied().collect();
         state.db.tracks_by_ids(ids).await?
     };
     let titles: HashMap<u64, String> = ctx_tracks

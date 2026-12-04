@@ -1,12 +1,12 @@
 //! Effects after the equalizer: reverb (Freeverb: 8 combs + 4 allpasses per
-//! channel), the loudness-normalization gain of the track, and a soft limiter
-//! so neither ever clips. Settings change live like the EQ's.
+//! channel) and the loudness-normalization gain of the track. Peak protection
+//! runs once at the master output, after tracks are mixed. Settings change live.
 //!
 //! Speed (slowed / sped up) is not here: the sink plays faster or slower,
 //! pitch included, the way those edits sound.
 //!
-//! Loudness: `measure_gain` decodes the track once (every 4th frame, a few
-//! tens of ms) and gives the gain that brings it to a common level.
+//! Loudness: one decoding pass measures integrated LUFS, oversampled source
+//! true peaks and silence boundaries. Gain preserves source dynamics.
 
 use std::{
     sync::{
@@ -31,7 +31,12 @@ pub struct FxShared {
 
 impl FxShared {
     pub fn new(reverb: f32, speed: f32, normalize: bool) -> Arc<Self> {
-        let s = Arc::new(Self { reverb: AtomicU32::new(0), speed: AtomicU32::new(0), normalize: AtomicU32::new(0), locked: AtomicU32::new(0) });
+        let s = Arc::new(Self {
+            reverb: AtomicU32::new(0),
+            speed: AtomicU32::new(0),
+            normalize: AtomicU32::new(0),
+            locked: AtomicU32::new(0),
+        });
         s.set(reverb, speed, normalize);
         s
     }
@@ -68,16 +73,13 @@ impl FxShared {
 
 // ------------------------------------------------------------- loudness
 
-/// Level the tracks are brought to (RMS, about -14 LUFS for typical music).
-const TARGET_RMS: f32 = 0.20;
-const MIN_GAIN: f32 = 0.35; // -9 dB
-const MAX_GAIN: f32 = 2.0; // +6 dB
-
 /// Gain that brings the track to the common level; 1.0 if it can't be decoded.
 /// What one pass over a track tells: its loudness gain and where the sound really starts and ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Analysis {
     pub gain: f32,
+    pub lufs: Option<f32>,
+    pub true_peak_db: Option<f32>,
     /// silence at the start worth skipping, ms (0: none)
     pub start_ms: u64,
     /// where the sound ends when a long silence follows, ms
@@ -86,7 +88,13 @@ pub struct Analysis {
 
 impl Default for Analysis {
     fn default() -> Self {
-        Self { gain: 1.0, start_ms: 0, end_ms: None }
+        Self {
+            gain: 1.0,
+            lufs: None,
+            true_peak_db: None,
+            start_ms: 0,
+            end_ms: None,
+        }
     }
 }
 
@@ -94,17 +102,23 @@ impl Default for Analysis {
 const SILENT: f32 = 0.003;
 
 pub fn analyse(data: &std::sync::Arc<Vec<u8>>) -> Analysis {
-    let Ok(src) = super::decode::open(data.clone()) else { return Analysis::default() };
+    let Ok(src) = super::decode::open(data.clone()) else {
+        return Analysis::default();
+    };
     let channels = src.channels().max(1) as usize;
     let rate = f64::from(src.sample_rate().max(1));
-    let (mut sum, mut n) = (0f64, 0u64);
+    let mut meter = crate::loudness::Meter::new(channels as u32, src.sample_rate());
+    let mut block = Vec::with_capacity(channels * 2048);
     let (mut first, mut last, mut frames) = (None::<u64>, 0u64, 0u64);
     let mut peak = 0f32;
     for (i, s) in src.enumerate() {
-        // every 4th frame is plenty for an average and 4x faster
-        if (i / channels) % 4 == 0 {
-            sum += (s as f64) * (s as f64);
-            n += 1;
+        let s = if s.is_finite() { s } else { 0.0 };
+        block.push(s);
+        if block.len() == channels * 2048 {
+            if meter.as_mut().is_some_and(|m| !m.add(&block)) {
+                meter = None;
+            }
+            block.clear();
         }
         peak = peak.max(s.abs());
         if i % channels == channels - 1 {
@@ -118,21 +132,18 @@ pub fn analyse(data: &std::sync::Arc<Vec<u8>>) -> Analysis {
     }
     let ms = |f: u64| (f as f64 * 1000.0 / rate) as u64;
     let total = ms(frames);
-    let gain = if n < 1000 {
-        1.0
-    } else {
-        let rms = (sum / n as f64).sqrt() as f32;
-        if rms < 1e-4 {
-            1.0
-        } else {
-            (TARGET_RMS / rms).clamp(MIN_GAIN, MAX_GAIN)
-        }
-    };
+    block.truncate(block.len() / channels * channels);
+    if !block.is_empty() && meter.as_mut().is_some_and(|m| !m.add(&block)) {
+        meter = None;
+    }
+    let levels = meter.map(|m| m.finish());
     // a little of the quiet is kept on both sides: a fade-in or a last breath must not be cut
     let lead = first.map_or(0, ms).saturating_sub(80);
     let tail = ms(last) + 300;
     Analysis {
-        gain,
+        gain: levels.map_or(1.0, |v| v.gain),
+        lufs: levels.and_then(|v| v.lufs),
+        true_peak_db: levels.and_then(|v| v.true_peak_db),
         start_ms: if lead >= 400 { lead } else { 0 },
         end_ms: (first.is_some() && total > tail + 1_200).then_some(tail),
     }
@@ -156,7 +167,11 @@ struct Comb {
 
 impl Comb {
     fn new(len: usize) -> Self {
-        Self { buf: vec![0.0; len.max(1)], pos: 0, store: 0.0 }
+        Self {
+            buf: vec![0.0; len.max(1)],
+            pos: 0,
+            store: 0.0,
+        }
     }
 
     fn process(&mut self, x: f32) -> f32 {
@@ -175,7 +190,10 @@ struct Allpass {
 
 impl Allpass {
     fn new(len: usize) -> Self {
-        Self { buf: vec![0.0; len.max(1)], pos: 0 }
+        Self {
+            buf: vec![0.0; len.max(1)],
+            pos: 0,
+        }
     }
 
     fn process(&mut self, x: f32) -> f32 {
@@ -221,18 +239,6 @@ impl Lane {
     }
 }
 
-/// Soft knee above 0.9: loud peaks bend instead of clipping.
-fn limit(x: f32) -> f32 {
-    const KNEE: f32 = 0.9;
-    let a = x.abs();
-    if a <= KNEE {
-        x
-    } else {
-        let over = a - KNEE;
-        x.signum() * (KNEE + (1.0 - KNEE) * (over / (1.0 - KNEE)).tanh())
-    }
-}
-
 pub struct Effects<S> {
     inner: S,
     shared: Arc<FxShared>,
@@ -254,7 +260,19 @@ impl<S: Source<Item = f32>> Effects<S> {
     pub fn new(inner: S, shared: Arc<FxShared>, gain: f32) -> Self {
         let channels = inner.channels().max(1);
         // the reverb lanes are allocated only once reverb is turned on
-        Self { inner, wet: shared.reverb(), norm: shared.normalize(), shared, gain, channels, channel: 0, lanes: Vec::new(), counter: 0, ramp: 0, ramp_len: 1 }
+        Self {
+            inner,
+            wet: shared.reverb(),
+            norm: shared.normalize(),
+            shared,
+            gain,
+            channels,
+            channel: 0,
+            lanes: Vec::new(),
+            counter: 0,
+            ramp: 0,
+            ramp_len: 1,
+        }
     }
 }
 
@@ -283,7 +301,6 @@ impl<S: Source<Item = f32>> Iterator for Effects<S> {
                 y = y * (1.0 - 0.35 * self.wet) + r * self.wet * 3.0;
             }
         }
-        let mut y = if self.norm || self.wet > 0.0 { limit(y) } else { y };
         if self.ramp > 0 {
             // a short rise after a seek: the jump in the wave would click
             y *= 1.0 - self.ramp as f32 / self.ramp_len as f32;
@@ -329,13 +346,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limiter_never_exceeds_one() {
-        for x in [-5.0f32, -1.2, -0.95, 0.0, 0.5, 0.9, 0.95, 1.5, 10.0] {
-            let y = limit(x);
-            assert!(y.abs() <= 1.0, "{x} → {y}");
-            assert_eq!(y.signum(), if x == 0.0 { y.signum() } else { x.signum() });
-        }
-        assert_eq!(limit(0.5), 0.5);
+    fn normalization_can_be_enabled_mid_track_without_losing_the_measured_gain() {
+        let shared=FxShared::new(0.0,1.0,false);
+        let mut src=Effects::new(rodio::buffer::SamplesBuffer::new(1,48_000,vec![0.1;10_000]),shared.clone(),2.0);
+        assert!((&mut src).take(2048).all(|v|(v-0.1).abs()<1e-6));
+        shared.set(0.0,1.0,true);
+        for _ in (&mut src).take(2048) {}
+        assert!((&mut src).take(2048).all(|v|(v-0.2).abs()<1e-6));
+    }
+
+    #[test]
+    fn lufs_analysis_keeps_the_existing_silence_boundaries() {
+        let pcm:Vec<u8>=(0..168_000).flat_map(|i|{
+            let sample=if (28_800..76_800).contains(&i){0.3*(i as f32*std::f32::consts::TAU/48.0).sin()}else{0.0};sample.to_le_bytes()
+        }).collect();
+        let mut wav=Vec::new();wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+pcm.len() as u32).to_le_bytes());wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());wav.extend_from_slice(&3u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&192_000u32.to_le_bytes());wav.extend_from_slice(&4u16.to_le_bytes());wav.extend_from_slice(&32u16.to_le_bytes());wav.extend_from_slice(b"data");wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());wav.extend_from_slice(&pcm);
+        let analysis=analyse(&Arc::new(wav));
+        assert!((515..525).contains(&analysis.start_ms));
+        assert!(analysis.end_ms.is_some_and(|ms|(1895..1905).contains(&ms)));
+        assert!(analysis.lufs.is_some_and(f32::is_finite));assert!(analysis.true_peak_db.is_some_and(f32::is_finite));
+        assert!(analysis.gain.is_finite()&&analysis.gain>0.0);
     }
 
     #[test]

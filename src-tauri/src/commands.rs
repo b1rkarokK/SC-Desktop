@@ -1997,6 +1997,9 @@ pub fn queue_clear(player: State<'_, Arc<Player>>) {
 }
 
 #[tauri::command]
+pub fn queue_undo(player:State<'_,Arc<Player>>) -> Cmd<()> {player.inner().undo_queue()}
+
+#[tauri::command]
 pub fn queue_play(player: State<'_, Arc<Player>>, at: usize) {
     player.inner().queue_play(at);
 }

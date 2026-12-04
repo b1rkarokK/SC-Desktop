@@ -61,6 +61,32 @@ try {
   await page.getByLabel('Разнообразие',{exact:true}).selectOption('100');
   await page.waitForFunction(()=>!window.panel.busy);
   assert.equal(await page.evaluate(()=>window.testState.settings.discovery),100);
+  await page.evaluate(async()=>{
+    const {setTrainingExcluded}=await import('/src/ui/wave_training.ts');
+    setTrainingExcluded(10,'Excluded fixture one',[{id:10},{id:20}],true);
+    setTrainingExcluded(20,'Excluded fixture two',[{id:20},{id:30}],true);
+    await window.panel.refresh();
+  });
+  assert.equal(await page.getByRole('button',{name:'Вернуть в обучение Волны',exact:true}).count(),2);
+  await page.getByRole('button',{name:'Вернуть в обучение Волны',exact:true}).first().click();
+  assert.equal(await page.getByText('Excluded fixture one',{exact:true}).count(),0);
+  assert.equal(await page.getByText('Excluded fixture two',{exact:true}).count(),1);
+  await page.evaluate(async()=>{const {prefs}=await import('/src/ui/prefs.ts');if(prefs().waveTrainingExcluded['20'].trackIds.join(',')!=='20,30')throw Error('Another exclusion was lost');});
+  await page.evaluate(async()=>{const c=await import('/src/ui/collections.ts');window.collections=c;c.chooseCollectionFolder(42);});
+  await page.getByRole('textbox',{name:'Новая папка',exact:true}).fill('Работа');
+  await page.getByRole('dialog',{name:'Папка плейлиста',exact:true}).getByRole('button',{name:'Сохранить',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.collections.folderOf(42)),'Работа');
+  await page.evaluate(()=>window.collections.chooseCollectionFolder(43));
+  await page.getByRole('dialog',{name:'Папка плейлиста',exact:true}).getByRole('combobox',{name:'Папка',exact:true}).selectOption('Работа');
+  await page.getByRole('dialog',{name:'Папка плейлиста',exact:true}).getByRole('button',{name:'Сохранить',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.collections.folderOf(43)),'Работа');
+  await page.evaluate(()=>window.collections.chooseCollectionFolder(42));
+  await page.getByRole('textbox',{name:'Новая папка',exact:true}).fill('Не сохранять');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(()=>window.collections.folderOf(42)),'Работа');
+  await page.evaluate(()=>{window.collections.togglePin(42);window.collections.togglePin(43);window.collections.togglePin(42);});
+  assert.equal(await page.evaluate(()=>window.collections.isPinned(42)),false);
+  assert.equal(await page.evaluate(()=>window.collections.isPinned(43)),true);
   const shots=path.join(root,'scripts','ui-smoke-out'); await fs.mkdir(shots,{recursive:true});
   for(const theme of ['dark','light','oled']){
     await page.evaluate(t=>{document.documentElement.dataset.theme=t;scrollTo(0,0)},theme);
@@ -72,5 +98,5 @@ try {
   const untranslated=(await page.locator('main').innerText()).split('\n').filter(line=>/[А-Яа-яЁё]/.test(line));
   assert.deepEqual(untranslated,[]);
   assert.deepEqual(errors,[]);
-  console.log('Wave settings UI: cancel, downloads, retention, deletion, memory, settings, 3 themes and English passed');
+  console.log('Wave and library UI: downloads, memory, exclusions, folders, pin/unpin, cancellation, 3 themes and English passed');
 } finally { await browser?.close(); await server.close(); await fs.rm(fixture,{force:true}); }

@@ -251,8 +251,8 @@ fun Root(app: App, pairLink: String? = null) {
         waveBusy = false
     }
     // the wave goes on: when few tracks are left, the next batch is added
-    LaunchedEffect(state.track?.id, app.wave.active) {
-        if (!app.wave.active || waveBusy) return@LaunchedEffect
+    LaunchedEffect(state.track?.id, state.playing, app.wave.active) {
+        if (!app.wave.active || !state.playing || waveBusy) return@LaunchedEffect
         app.engine.remaining { left ->
             if (left <= 5 && !waveBusy) {
                 waveBusy = true

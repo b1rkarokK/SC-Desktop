@@ -2,6 +2,15 @@ package dev.scdesk.app
 
 // The English texts of the app (the Russian text is the key, see I18n.kt). Made from the texts of the screens.
 val STRINGS_EN: Map<String, String> = mapOf(
+    "Пауза" to "Pause",
+    "Продолжить" to "Resume",
+    "Убрать" to "Remove",
+    "Вернуть прежнюю очередь" to "Restore previous queue",
+    "С учётом незавершённых загрузок. Лимит меняется в настройках" to "Includes unfinished downloads. Change the limit in settings.",
+    "Можно продолжить загрузку" to "Ready to resume",
+    "На паузе" to "Paused",
+    "В очереди" to "Queued",
+    "Загрузка на паузе" to "Download paused",
     "Только в SC Desk" to "Only in SC Desk",
     "Андеграунд-радар" to "Underground radar",
     "малоизвестные артисты в твоём вкусе" to "little-known artists in your taste",

@@ -426,9 +426,10 @@ internal fun LyricsScreen(app: App, shown: Shown, t: Track, onBack: () -> Unit) 
 internal fun DownloadsScreen(app: App, shown: Shown, play: (List<Track>, Int) -> Unit, onBack: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     val active by Downloads.activeDownloads.collectAsState()
-    val pending = active.values.toList()
-    val items = remember(tick, active.keys) { Downloads.all() }
-    val used = items.sumOf { it.size }
+    val jobs by Downloads.pendingDownloads.collectAsState()
+    val pending = jobs.values.toList()
+    val items = remember(tick, active.keys, jobs.keys) { Downloads.all() }
+    val used = remember(tick, active, jobs) { Downloads.usedBytes() }
     val limit = Downloads.limitBytes(app.store)
     Page(onBack, "Скачанное") {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(C.panel).padding(16.dp)) {
@@ -436,7 +437,7 @@ internal fun DownloadsScreen(app: App, shown: Shown, play: (List<Track>, Int) ->
             Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.panel2)) {
                 Box(Modifier.fillMaxWidth((used.toFloat() / limit).coerceIn(0f, 1f)).height(6.dp).background(C.accent))
             }
-            Text("Лимит меняется в настройках", color = C.muted, fontSize = 12.sp)
+            Text("С учётом незавершённых загрузок. Лимит меняется в настройках", color = C.muted, fontSize = 12.sp)
         }
         if (items.isEmpty() && pending.isEmpty()) {
             Text("Скачанных треков пока нет. В плеере, в меню «⋮»: «Скачать для офлайна».", color = C.muted, fontSize = 14.sp, modifier = Modifier.padding(20.dp))
@@ -446,7 +447,15 @@ internal fun DownloadsScreen(app: App, shown: Shown, play: (List<Track>, Int) ->
                 itemsIndexed(pending, key = { _, download -> "active-${download.track.id}" }) { _, download ->
                     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                         Text(download.track.title, color = C.text, fontSize = 14.sp)
-                        DownloadProgress(download.fraction)
+                        if (download.status == "running") DownloadProgress(download.fraction)
+                        else Text(download.note ?: if (download.status == "queued") "В очереди" else "На паузе", color = C.muted, fontSize = 12.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (download.status == "running" || download.status == "queued") "Пауза" else "Продолжить", color = C.accent, fontSize = 13.sp, modifier = Modifier.pressable {
+                                if (download.status == "running" || download.status == "queued") Downloads.pause(download.track.id)
+                                else Downloads.resume(app, download.track)
+                            }.padding(vertical = 10.dp, horizontal = 4.dp))
+                            Text("Убрать", color = C.muted, fontSize = 13.sp, modifier = Modifier.pressable { Downloads.discard(app, download.track.id) }.padding(10.dp))
+                        }
                     }
                 }
                 if (tracks.isNotEmpty()) item {

@@ -12,6 +12,8 @@ import { store } from './store';
 import { T } from './i18n';
 import { shareDialog } from './share_dialog';
 import { addToRoom, room } from './views/rooms';
+import { trainingExcluded, setTrainingExcluded } from './wave_training';
+import { chooseCollectionFolder, isPinned, togglePin } from './collections';
 
 async function copy(text: string, done: string): Promise<void> {
   try {
@@ -113,6 +115,14 @@ export function playlistMenu(e: MouseEvent, p: Series): void {
       action: () => void api.waveStartPlaylist(p.id).then((n) => toast(T('Волна: {0} треков', n)), fail),
     },
     { label: p.is_album ? T('Открыть альбом') : T('Открыть плейлист'), icon: I.playlist, action: () => openPlaylist(p.id, p) },
+    { label: T(isPinned(p.id) ? 'Открепить' : 'Закрепить'), icon: isPinned(p.id) ? I.unpin : I.pin, action: () => togglePin(p.id) },
+    { label: T('В папку…'), icon: I.folder, action: () => chooseCollectionFolder(p.id) },
+    { label: T(trainingExcluded(p.id) ? 'Вернуть в обучение Волны' : 'Не учитывать в обучении Волны'), icon: I.wave,
+      action: () => {
+        const excluded = trainingExcluded(p.id);
+        if (excluded) setTrainingExcluded(p.id,p.title,[],false);
+        else void loadSeries(p).then(page => {setTrainingExcluded(p.id,p.title,page.tracks,true);toast(T('Плейлист исключён из обучения Волны'));},fail);
+      } },
     { label: T('Перейти к автору'), icon: I.user, action: () => openArtist(p.user_id), disabled: !p.user_id },
     'separator',
   ];

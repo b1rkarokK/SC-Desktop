@@ -94,6 +94,7 @@ export interface WaveSettingsStatus {
 }
 
 export interface PlayerSnapshot {
+  can_undo_queue?: boolean;
   track: Track | null;
   playing: boolean;
   loading: boolean;
@@ -139,6 +140,7 @@ export interface FxConfig {
 }
 
 export interface QueueView {
+  can_undo: boolean;
   /** place of the current track in the play order */
   current: number | null;
   items: { at: number; track: Track; recommended: boolean }[];
@@ -596,6 +598,7 @@ export const api = {
   queueMove: (from: number, to: number) => invoke<void>('queue_move', { from, to }),
   queueRemove: (at: number) => invoke<void>('queue_remove', { at }),
   queueClear: () => invoke<void>('queue_clear'),
+  queueUndo: () => invoke<void>('queue_undo'),
   queuePlay: (at: number) => invoke<void>('queue_play', { at }),
   playlistSetTracks: (playlistId: number, trackIds: number[]) => invoke<void>('playlist_set_tracks', { playlistId, trackIds }),
   eqSet: (eq: EqConfig, persist: boolean) => invoke<void>('eq_set', { eq, persist }),

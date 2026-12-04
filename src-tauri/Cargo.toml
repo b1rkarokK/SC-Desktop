@@ -1,6 +1,6 @@
 [package]
 name = "sc-desk"
-version = "1.5.2"
+version = "1.5.3"
 description = "Lightweight native SoundCloud desktop client"
 edition = "2021"
 rust-version = "1.80"
@@ -54,6 +54,7 @@ scraper = "0.20"
 sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
+ebur128 = "=0.1.11"
 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

@@ -7,6 +7,7 @@ class App : Application() {
     lateinit var store: Store
     lateinit var api: ScApi
     lateinit var engine: Engine
+    lateinit var playbackSessions: PlaybackSessions
     lateinit var link: Link
     lateinit var rooms: Rooms
     lateinit var charts: Charts
@@ -56,6 +57,7 @@ class App : Application() {
         C.squareButton = store.squareButton
         C.anim = store.animations
         Downloads.load(this, store)
+        playbackSessions = PlaybackSessions(this)
         // a while after the start (it stays light): the anonymous count of users, once a day
         appScope.launch { kotlinx.coroutines.delay(60_000); Stats.maybeSend(store) }
         CoverCache.dir = java.io.File(cacheDir, "covers")

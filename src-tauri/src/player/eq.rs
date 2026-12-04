@@ -23,7 +23,10 @@ pub struct EqShared {
 
 impl EqShared {
     pub fn new(cfg: EqConfig) -> Arc<Self> {
-        Arc::new(Self { generation: AtomicU64::new(1), params: Mutex::new(cfg) })
+        Arc::new(Self {
+            generation: AtomicU64::new(1),
+            params: Mutex::new(cfg),
+        })
     }
 
     pub fn set(&self, cfg: EqConfig) {
@@ -85,10 +88,9 @@ fn response_db(filters: &[Biquad], fs: f32, hz: f64) -> f64 {
 }
 
 /// How much to turn the whole signal down so that the boosted bands do not push a loud track over full scale.
-/// The loudest point of the combined curve (neighbouring bands add up) plus the preamp, less a small margin
-/// that the soft limiter catches. Other equalizers (Equalizer APO and the like) do the same by hand.
+/// The loudest point of the combined curve (neighbouring bands add up) plus the preamp.
+/// Overshoots are guarded once at the master output, after effects and crossfades.
 fn headroom_db(filters: &[Biquad], fs: f32, preamp_db: f32) -> f64 {
-    const MARGIN_DB: f64 = 2.0;
     if filters.is_empty() {
         return 0.0;
     }
@@ -96,18 +98,7 @@ fn headroom_db(filters: &[Biquad], fs: f32, preamp_db: f32) -> f64 {
     let peak = (0..96)
         .map(|i| response_db(filters, fs, 20.0 * (top / 20.0).powf(f64::from(i) / 95.0)))
         .fold(f64::MIN, f64::max);
-    (peak + f64::from(preamp_db) - MARGIN_DB).max(0.0)
-}
-
-/// Transparent below 0.85, then bends towards 1.0 instead of cutting the wave off flat (that flat cut is the crackle).
-fn soft_limit(x: f32) -> f32 {
-    const KNEE: f32 = 0.85;
-    let a = x.abs();
-    if a <= KNEE {
-        x
-    } else {
-        x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh())
-    }
+    (peak + f64::from(preamp_db)).max(0.0)
 }
 
 pub struct Equalizer<S> {
@@ -192,7 +183,7 @@ impl<S: Source<Item = f32>> Iterator for Equalizer<S> {
                 st.s2 = f.b2 * x - f.a2 * y;
                 x = y;
             }
-            soft_limit(x as f32).clamp(-1.0, 1.0)
+            x as f32
         } else {
             sample
         };
@@ -241,7 +232,12 @@ mod tests {
     fn cfg(enabled: bool, band: usize, gain: f32, preamp: f32) -> EqConfig {
         let mut gains = [0.0; 10];
         gains[band] = gain;
-        EqConfig { enabled, preamp, gains, preset: "custom".into() }
+        EqConfig {
+            enabled,
+            preamp,
+            gains,
+            preset: "custom".into(),
+        }
     }
 
     /// A 1 kHz sine at 0.1 amplitude, `n` mono samples at 44.1 kHz.
@@ -263,8 +259,8 @@ mod tests {
     fn a_boosted_band_makes_that_frequency_louder() {
         let flat = through(&EqShared::new(cfg(true, 5, 0.0, 0.0)), sine(44_100, 1000.0));
         let boosted = through(&EqShared::new(cfg(true, 5, 12.0, 0.0)), sine(44_100, 1000.0));
-        // +12 dB at the band's centre (x3.98), less the 10 dB the whole signal is turned down for headroom: about x1.26
-        assert!((boosted / flat - 1.26).abs() < 0.1, "{}", boosted / flat);
+        // +12 dB at the centre and -12 dB of linear headroom: the centre stays intact.
+        assert!((boosted / flat - 1.0).abs() < 0.1, "{}", boosted / flat);
     }
 
     #[test]
@@ -274,8 +270,15 @@ mod tests {
         gains[0] = 12.0;
         gains[1] = 12.0;
         gains[2] = 6.0;
-        let shared = EqShared::new(EqConfig { enabled: true, preamp: 0.0, gains, preset: "custom".into() });
-        let loud: Vec<f32> = (0..44_100).map(|i| 0.95 * (2.0 * std::f32::consts::PI * 60.0 * i as f32 / 44_100.0).sin()).collect();
+        let shared = EqShared::new(EqConfig {
+            enabled: true,
+            preamp: 0.0,
+            gains,
+            preset: "custom".into(),
+        });
+        let loud: Vec<f32> = (0..44_100)
+            .map(|i| 0.95 * (2.0 * std::f32::consts::PI * 60.0 * i as f32 / 44_100.0).sin())
+            .collect();
         let out: Vec<f32> = Equalizer::new(SamplesBuffer::new(1, 44_100, loud), shared).collect();
         let settled = &out[out.len() / 2..];
         let flat_topped = settled.iter().filter(|x| x.abs() >= 0.999).count();
@@ -284,12 +287,10 @@ mod tests {
     }
 
     #[test]
-    fn the_soft_limit_is_transparent_below_the_knee_and_never_passes_one() {
-        assert_eq!(soft_limit(0.5), 0.5);
-        assert_eq!(soft_limit(-0.8), -0.8);
-        assert!(soft_limit(3.0) <= 1.0 && soft_limit(-3.0) >= -1.0);
-        assert!(soft_limit(1.2) < 1.0, "a moderate overshoot still bends below the ceiling");
-        assert!(soft_limit(0.9) > 0.85 && soft_limit(0.9) < soft_limit(1.2));
+    fn an_enabled_flat_equalizer_does_not_bend_loud_peaks() {
+        let input = vec![0.95, -0.95, 0.9, -0.9, 0.5, -0.5];
+        let output: Vec<_> = Equalizer::new(SamplesBuffer::new(2, 44_100, input.clone()), EqShared::new(cfg(true, 5, 0.0, 0.0))).collect();
+        assert_eq!(input, output);
     }
 
     #[test]
@@ -297,9 +298,9 @@ mod tests {
         let cut = through(&EqShared::new(cfg(true, 5, -12.0, 0.0)), sine(44_100, 1000.0));
         assert!((cut / 0.0707 - 0.251).abs() < 0.02, "{}", cut / 0.0707);
         // 32 Hz is far from the 1 kHz band: almost untouched
-        // (it is only turned down with the whole signal for headroom: -10 dB, x0.316)
+        // (it is only turned down with the whole signal for headroom: -12 dB, x0.251)
         let far = through(&EqShared::new(cfg(true, 5, 12.0, 0.0)), sine(44_100, 32.0));
-        assert!((far / 0.0707 - 0.316).abs() < 0.04, "{}", far / 0.0707);
+        assert!((far / 0.0707 - 0.251).abs() < 0.04, "{}", far / 0.0707);
     }
 
     #[test]
@@ -315,9 +316,9 @@ mod tests {
         let shared = EqShared::new(cfg(true, 5, 0.0, 0.0));
         let mut eq = Equalizer::new(SamplesBuffer::new(1, 44_100, sine(44_100 * 2, 1000.0)), shared.clone());
         let first: Vec<f32> = (&mut eq).take(20_000).collect();
-        shared.set(cfg(true, 5, 12.0, 0.0));
+        shared.set(cfg(true, 5, -12.0, 0.0));
         let _skip: Vec<f32> = (&mut eq).take(8_000).collect();
         let later: Vec<f32> = (&mut eq).take(20_000).collect();
-        assert!(rms(&later) > rms(&first[10_000..]) * 1.1, "{} vs {}", rms(&later), rms(&first[10_000..]));
+        assert!(rms(&later) < rms(&first[10_000..]) * 0.35, "{} vs {}", rms(&later), rms(&first[10_000..]));
     }
 }

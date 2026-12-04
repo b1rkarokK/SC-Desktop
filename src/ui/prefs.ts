@@ -39,6 +39,9 @@ export type VizMode = 'off' | 'bars' | 'mirror' | 'line' | 'wave' | 'ring' | 'au
 export type VizColor = 'accent' | 'cover' | 'white';
 
 export interface UiPrefs {
+  collectionFolders?: Record<string, string>;
+  collectionPins?: number[];
+  waveTrainingExcluded?: Record<string, {title: string; trackIds: number[]}>;
   closeAction?: 'ask' | 'tray' | 'quit';
   /** mirrored for the core (tray, Discord); the UI reads it from localStorage */
   lang?: Lang;

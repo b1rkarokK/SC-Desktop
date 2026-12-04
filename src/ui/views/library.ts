@@ -14,6 +14,8 @@ import { btn, emptyState, signInPrompt, viewHead, type View } from './common';
 import { importDialog } from '../import_dialog';
 import { duplicatesDialog } from '../duplicates_dialog';
 import { T } from '../i18n';
+import { collectionFolders, folderOf, isPinned } from '../collections';
+import { prefs } from '../prefs';
 
 export class LibraryView implements View {
   el: HTMLElement;
@@ -27,6 +29,7 @@ export class LibraryView implements View {
   private playlists: Playlist[] | null = null;
   private artists: User[] | null = null;
   private loadedTracks = false;
+  private collectionFolder = '@all';
 
   constructor() {
     this.syncBtn = btn(T('Синхронизировать'), I.refresh);
@@ -77,6 +80,7 @@ export class LibraryView implements View {
     });
     store.on('dislikes', refresh);
     window.addEventListener('sc:playlists', () => void this.loadPlaylists(false));
+    window.addEventListener('sc:collections', () => {if(this.tabs.value==='playlists'||this.tabs.value==='albums')this.renderTab();});
   }
 
   show(tab?: LibTab): void {
@@ -108,7 +112,21 @@ export class LibraryView implements View {
       const items = (this.playlists ?? []).filter((p) => (tab === 'albums' ? p.is_album : !p.is_album));
       if (this.playlists === null) scroller.append(emptyState(T('Загрузка…')));
       else if (!items.length) scroller.append(emptyState(tab === 'albums' ? T('Нет лайкнутых альбомов.') : T('Нет лайкнутых плейлистов.')));
-      else scroller.append(playlistGrid(groupSeries(items)));
+      else {
+        const folders = collectionFolders();
+        if(this.collectionFolder.startsWith('folder:')&&!folders.includes(this.collectionFolder.slice(7)))this.collectionFolder='@all';
+        const select = h('select',{class:'input','aria-label':T('Папка')},h('option',{value:'@all',text:T('Все папки')}),h('option',{value:'@none',text:T('Без папки')}),...folders.map(name=>h('option',{value:'folder:'+name,text:name})));
+        select.value=this.collectionFolder;
+        select.addEventListener('change',()=>{this.collectionFolder=select.value;this.renderTab();});
+        scroller.append(h('div',{class:'row-actions pad'},select,h('span',{class:'muted small',text:T('Меню плейлиста: закрепить или переместить в папку.')})));
+        const visible = groupSeries(items).filter(p=>this.collectionFolder==='@all'||(this.collectionFolder==='@none'?!folderOf(p.id):folderOf(p.id)===this.collectionFolder.slice(7)));
+        const pins = prefs().collectionPins ?? [];
+        const pinned = visible.filter(p=>isPinned(p.id)).sort((a,b)=>pins.indexOf(a.id)-pins.indexOf(b.id));
+        const rest = visible.filter(p=>!isPinned(p.id));
+        if(pinned.length)scroller.append(h('h3',{class:'pad',text:T('Закреплённые')}),playlistGrid(pinned));
+        if(rest.length)scroller.append(playlistGrid(rest));
+        if(!visible.length)scroller.append(emptyState(T('В этой папке пока пусто.')));
+      }
     }
     this.body.replaceChildren(scroller);
   }

@@ -19,6 +19,14 @@ import androidx.media3.session.MediaSessionService
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val saveSession = Runnable { session?.player?.let { (application as App).playbackSessions.save(it) } }
+    private val checkpoint = object : Runnable {
+        override fun run() {
+            session?.player?.let { (application as App).playbackSessions.saveCursor(it) }
+            handler.postDelayed(this, 5_000)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -37,9 +45,23 @@ class PlaybackService : MediaSessionService() {
         // the notification of the player carries the cloud of SC Desk, not the default icon
         setMediaNotificationProvider(androidx.media3.session.DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_stat_sc) })
         session = MediaSession.Builder(this, player).build()
+        app.playbackSessions.restored?.let { q ->
+            app.playbackSessions.applyFlags(q)
+            app.wave.active = q.wave
+            player.setMediaItems(q.tracks.map(PlaybackItems::item), q.index, q.position)
+            player.repeatMode = q.repeat
+            player.setPlaybackSpeed(q.speed)
+            app.engine.speed = q.speed
+            player.playWhenReady = false
+        }
+        handler.postDelayed(checkpoint, 5_000)
         // the equalizer goes onto the audio session of the player (it can change when the player is made again)
         app.eq.attach(player.audioSessionId)
         player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                handler.removeCallbacks(saveSession)
+                handler.postDelayed(saveSession, 250)
+            }
             override fun onAudioSessionIdChanged(audioSessionId: Int) = app.eq.attach(audioSessionId)
 
             // the next tracks are looked up while this one plays: a skip then starts at once
@@ -51,6 +73,7 @@ class PlaybackService : MediaSessionService() {
     private var warmed = -1L
 
     private fun warmNext(player: androidx.media3.common.Player) {
+        if (player.playbackState == androidx.media3.common.Player.STATE_IDLE && !player.playWhenReady) return
         val app = application as App
         val i = player.currentMediaItemIndex
         val ids = (1..3).mapNotNull { k -> player.takeIf { i + k < it.mediaItemCount }?.getMediaItemAt(i + k)?.mediaId?.toLongOrNull() }
@@ -63,7 +86,9 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         session?.run {
+            (application as App).playbackSessions.save(player)
             player.release()
             release()
         }

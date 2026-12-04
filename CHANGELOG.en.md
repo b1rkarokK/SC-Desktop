@@ -3,6 +3,16 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.3] - 2026-12-04
+
+- Desktop: Wave settings now offer CLAP precision variants and a basic mode, model downloads and cancellation, and retention of all models or only the selected one. Recommendation memory survives model switches and can be cleared separately.
+- Desktop: control discovery, sound similarity, language and repeats. Exclude playlists from Wave taste and include them again later.
+- Desktop: folders and pinned playlists and albums in the library, saved on this computer.
+- Desktop and Android: restore the queue, exact order, position and repeat mode after restart, always paused. Undo accidental queue replacement.
+- Android: unfinished downloads survive restarts. Pause, resume or remove them from Downloads; completed segments are reused and partial files count toward the storage limit. Fixed Download all starting incorrectly.
+- Desktop: LUFS loudness normalization with source true-peak measurement. One shared peak guard follows EQ, effects, crossfades and previews, replacing two peak-shaping stages. Fixed enabling normalization midway through a track.
+- Desktop: the block bypass reads complete TLS greetings, tries multiple IPs and connection strategies, remembers successful routes and reacts to interrupted audio. Testing without VPN on the affected network is still pending; availability depends on the provider's blocking method.
+
 ## [1.5.2] - 2026-12-01
 
 - Desktop: closing the window can minimize SC Desk to the tray or quit. Remember your choice and change it in Settings.

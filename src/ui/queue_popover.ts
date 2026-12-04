@@ -16,6 +16,7 @@ export class QueuePopover {
   private body = h('div', { class: 'q-body' });
   private count = h('span', { class: 'muted small' });
   private clearBtn = h('button', { type: 'button', class: 'btn btn-quiet', text: T('Очистить') });
+  private undoBtn = h('button', {type:'button',class:'btn btn-quiet',text:T('Вернуть прежнюю очередь')});
   private open = false;
   private view: QueueView | null = null;
   /** the movable rows, in the order shown */
@@ -27,10 +28,12 @@ export class QueuePopover {
     const close = iconButton(I.close, T('Закрыть'));
     close.addEventListener('click', () => this.setOpen(false));
     this.clearBtn.addEventListener('click', () => void api.queueClear().catch((e) => toast(errorMessage(e), 'error')));
+    this.undoBtn.addEventListener('click',()=>void api.queueUndo().then(()=>this.refresh()).catch(e=>toast(errorMessage(e),'error')));
     this.el = h(
       'div',
       { class: 'q-pop panel', role: 'dialog', 'aria-label': T('Очередь') },
       h('div', { class: 'q-head' }, h('span', { class: 'strong', text: T('Очередь') }), this.count, h('div', { class: 'spacer' }), this.clearBtn, close),
+      this.undoBtn,
       this.body,
     );
     this.el.hidden = true;
@@ -86,6 +89,7 @@ export class QueuePopover {
   }
 
   private render(v: QueueView): void {
+    this.undoBtn.hidden=!v.can_undo;
     const now = v.current === null ? undefined : v.items[0];
     const next = v.current === null ? v.items : v.items.slice(1);
     this.next = next;

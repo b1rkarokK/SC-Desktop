@@ -32,6 +32,11 @@ mod models;
 mod picks;
 mod net;
 mod player;
+mod playback_session;
+mod tls_fragment;
+mod wave_preferences;
+mod output_limiter;
+mod loudness;
 mod portable;
 mod secrets;
 mod state;
@@ -336,6 +341,7 @@ fn main() {
             commands::queue_move,
             commands::queue_remove,
             commands::queue_clear,
+            commands::queue_undo,
             commands::queue_play,
             commands::playlist_set_tracks,
             commands::upload_pick,
@@ -464,13 +470,22 @@ fn main() {
 
     match app {
         // the main window is destroyed in tray mode: keep running until "Выход" (app.exit)
-        Ok(app) => app.run(|_, event| {
-            if let tauri::RunEvent::Exit = event {
-                net::vpn::stop();
+        Ok(app) => app.run(|app, event| match event {
+            tauri::RunEvent::Exit => net::vpn::stop(),
+            tauri::RunEvent::ExitRequested {api,code:None,..} => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested {api,code:Some(code),..} => {
+                static FLUSHING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+                if !FLUSHING.swap(true,std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_exit();
+                    let player=app.try_state::<std::sync::Arc<player::Player>>().map(|p|p.inner().clone());
+                    let app=app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(player)=player {let _=tokio::time::timeout(std::time::Duration::from_millis(1500),player.shutdown_checkpoint()).await;}
+                        app.exit(code);
+                    });
+                }
             }
-            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
-            }
+            _ => {}
         }),
         Err(e) => {
             eprintln!("fatal: {e}");

@@ -138,6 +138,7 @@ export class EqPopover {
     this.reverbSlider = new Slider('Reverb', (v) => this.setFx({ reverb: Math.round(v * 100) / 100 }, false), (v) => this.setFx({ reverb: Math.round(v * 100) / 100 }, true));
     this.crossSlider = new Slider(T('Кроссфейд'), (v) => this.setFx({ crossfade: Math.round(v * 12) }, false), (v) => this.setFx({ crossfade: Math.round(v * 12) }, true));
     this.normBtn = h('button', { type: 'button', class: 'toggle', role: 'switch', 'aria-label': T('Выравнивать громкость треков') }, h('span', { class: 'toggle-knob' }));
+    this.normBtn.title = T('Выравнивает воспринимаемую громкость, сохраняя динамику. Трек с высокими пиками может остаться тише остальных.');
     this.normBtn.addEventListener('click', () => this.setFx({ normalize: !this.fx.normalize }, true));
     const chips = h('div', { class: 'fx-chips' });
     for (const [label, speed] of [['Slowed', 0.85], [T('Обычно'), 1], ['Sped up', 1.2]] as [string, number][]) {

@@ -84,7 +84,7 @@ impl HttpClient {
             .use_rustls_tls()
             // SoundCloud over DoH while the block bypass is on (doh.rs), the system's DNS otherwise
             .dns_resolver(std::sync::Arc::new(super::doh::Resolver))
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(25))
             .timeout(Duration::from_secs(45))
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(12)
@@ -237,7 +237,7 @@ impl HttpClient {
                     return Err(AppError::from_status(status));
                 }
                 // SoundCloud broke off right at the connection: in «Авто» the bypass turns on, asked again at once
-                Err(e) if (e.is_connect() || e.is_timeout()) && super::bypass::on_failure(url) => continue,
+                Err(e) if self.proxy.is_none() && (e.is_connect() || e.is_timeout()) && super::bypass::on_failure(url) => continue,
                 Err(e) if is_transient(&e) && attempt < MAX_RETRIES => {
                     let wait = backoff(attempt);
                     tracing::warn!(error = %e.without_url(), attempt, wait_ms = wait.as_millis() as u64, host = host_of(url), "network retry");
@@ -356,6 +356,8 @@ impl HttpClient {
             let e = e.without_url();
             breaks += 1;
             tracing::warn!(error = %e, host = host_of(url), have = data.len(), breaks, "body cut off, resuming");
+            // A filter may allow the handshake and cut the audio body instead.
+            if self.proxy.is_none() { super::bypass::on_failure(url); }
             if breaks > 30 {
                 return Err(cut_off(url, e.into()));
             }
@@ -400,6 +402,10 @@ impl HttpClient {
     }
 
     pub async fn get_text(&self, url: &str, profile: Profile, auth: Option<&str>) -> AppResult<String> {
+        if profile == Profile::Media {
+            return String::from_utf8(self.get_bytes(url,profile,auth).await?)
+                .map_err(|_|AppError::Parse(format!("некорректный HLS-плейлист ({})",host_of(url))));
+        }
         Ok(self.get(url, profile, auth).await?.text().await?)
     }
 
@@ -456,12 +462,11 @@ mod tests {
     }
 }
 
-/// SoundCloud keeps breaking off even with the built-in bypass on: the provider blocks it by address, which
-/// cutting the greeting cannot get around. Said plainly, with what helps.
+/// A failed greeting alone cannot distinguish an IP block from a timeout or a TLS error.
 fn cut_off(url: &str, e: AppError) -> AppError {
     let sc = url::Url::parse(url).ok().and_then(|u| u.host_str().map(super::bypass::is_soundcloud)).unwrap_or(false);
     if sc && super::bypass::is_on() {
-        AppError::Network("SoundCloud обрывает соединение даже через встроенный обход: провайдер блокирует его по адресу. Поможет «Свой сервер» или VPN (Настройки → Сеть)".into())
+        AppError::Network(format!("Не удалось соединиться с {} через встроенный обход. Повторите попытку; если сбой повторяется, откройте Настройки → Сеть. Причина: {e}",host_of(url)))
     } else {
         e
     }

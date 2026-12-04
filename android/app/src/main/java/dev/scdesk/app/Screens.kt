@@ -260,6 +260,7 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
     val scope = rememberCoroutineScope()
     /** the queue shown: its tracks, the one that plays, and (of the computer's queue) the place of each in its order */
     var queue by remember { mutableStateOf<Triple<List<Track>, Int, List<Int>?>?>(null) }
+    var remoteUndo by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var pickList by remember { mutableStateOf(false) }
     var pickShared by remember { mutableStateOf(false) }
@@ -456,6 +457,7 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
                     else scope.launch {
                         runCatching {
                             val d = app.link.rpc("queue").getJSONObject("data")
+                            remoteUndo = d.optBoolean("can_undo")
                             val a = d.getJSONArray("items")
                             val tracks = ArrayList<Track>(); val ats = ArrayList<Int>()
                             for (k in 0 until a.length()) {
@@ -477,6 +479,12 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xAA000000)).pressable { queue = null }) {
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(480.dp).clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(C.panel).consumeTaps().navigationBarsPadding().padding(top = 16.dp)) {
                     Text(if (ats != null) "Очередь на компьютере" else "Очередь", color = C.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 20.dp, bottom = 8.dp))
+                    if (!inRoom && (if (ats != null) remoteUndo else state.canUndoQueue)) {
+                        Text(L.t("Вернуть прежнюю очередь"), color = C.accent, fontSize = 14.sp, modifier = Modifier.pressable {
+                            if (ats != null && remote != null) send("qundo", null) else app.engine.undoQueue()
+                            queue = null
+                        }.padding(horizontal = 20.dp, vertical = 12.dp))
+                    }
                     if (list.isEmpty()) Text("В очереди пусто", color = C.muted, fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp))
                     val st = androidx.compose.foundation.lazy.rememberLazyListState(maxOf(current - 1, 0))
                     androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), state = st) {

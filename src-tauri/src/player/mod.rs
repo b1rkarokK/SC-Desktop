@@ -17,7 +17,9 @@ use std::{
 };
 
 use rand::seq::SliceRandom;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+pub use crate::playback_session::{QueueSource, RepeatMode};
+use crate::playback_session::{QueueSession, StoredPlayback, PlaybackCursor, SESSION_KEY, CURSOR_KEY};
 use tauri::{AppHandle, Emitter, Manager};
 
 use self::{
@@ -52,22 +54,6 @@ const SMART_MAX: usize = 40;
 const SKIP_EARLY_MS: u64 = 30_000;
 const SKIP_EARLY_PCT: u64 = 35;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RepeatMode {
-    Off,
-    All,
-    One,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum QueueSource {
-    List,
-    Likes,
-    Wave,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub track: Option<TrackDto>,
@@ -89,6 +75,7 @@ pub struct Snapshot {
     pub speed: f32,
     /// the track plays in SoundCloud's own widget: the equalizer and effects cannot reach it
     pub widget: bool,
+    pub can_undo_queue: bool,
 }
 
 /// Tracks skipped in a row because they are disliked.
@@ -113,6 +100,7 @@ struct State {
     smart_ids: HashSet<u64>,
     /// bumped on every new list: a late Smart Shuffle fill for an old list is dropped
     list_gen: u64,
+    queue_context: serde_json::Value,
 }
 
 impl State {
@@ -127,8 +115,9 @@ impl State {
         let keep: Vec<bool> = self.queue.iter().map(|t| !drop(t)).collect();
         let old_order = std::mem::take(&mut self.order);
         // played part + current stay untouched
-        let mut new_order = old_order[..=pos.min(old_order.len().saturating_sub(1))].to_vec();
-        new_order.extend(old_order.iter().skip(pos + 1).copied().filter(|&i| keep[i]));
+        let preserved = pos.saturating_add(1).min(old_order.len());
+        let mut new_order = old_order[..preserved].to_vec();
+        new_order.extend(old_order.iter().skip(preserved).copied().filter(|&i| keep.get(i).copied().unwrap_or(false)));
         self.order = new_order;
     }
 
@@ -222,6 +211,7 @@ pub struct QueueView {
     /// how many follow the current one in total
     pub upcoming: usize,
     pub source: QueueSource,
+    pub can_undo: bool,
 }
 
 #[derive(Default)]
@@ -322,6 +312,14 @@ pub struct Player {
     generation: AtomicU64,
     /// the play that is going on now, written to the listening log when it ends (listening.rs)
     listen_open: Mutex<Option<OpenListen>>,
+    self_ref: std::sync::OnceLock<std::sync::Weak<Player>>,
+    needs_load: std::sync::atomic::AtomicBool,
+    pending_resume: Mutex<Option<(u64,u64)>>,
+    queue_undo: Mutex<Option<QueueSession<TrackDto>>>,
+    session_dirty: std::sync::atomic::AtomicBool,
+    session_changed: tokio::sync::Notify,
+    session_io: tokio::sync::Mutex<()>,
+    session_revision: AtomicU64,
 }
 
 /// A play in progress: what the listening log needs when it is over.
@@ -354,6 +352,14 @@ impl Player {
             prefetched: Mutex::new(Vec::new()),
             preview_seq: AtomicU64::new(0),
             listen_open: Mutex::new(None),
+            self_ref: std::sync::OnceLock::new(),
+            needs_load: std::sync::atomic::AtomicBool::new(false),
+            pending_resume: Mutex::new(None),
+            queue_undo: Mutex::new(None),
+            session_dirty: std::sync::atomic::AtomicBool::new(false),
+            session_changed: tokio::sync::Notify::new(),
+            session_io: tokio::sync::Mutex::new(()),
+            session_revision: AtomicU64::new(0),
             last_audio: Mutex::new(None),
             eq,
             fx,
@@ -384,10 +390,15 @@ impl Player {
                 smart: false,
                 smart_ids: HashSet::new(),
                 list_gen: 0,
+                queue_context: serde_json::Value::Null,
             }),
             generation: AtomicU64::new(0),
         });
 
+        let _ = player.self_ref.set(Arc::downgrade(&player));
+        player.restore_session();
+        let session = player.clone();
+        tauri::async_runtime::spawn(async move { session.session_loop().await; });
         let night = player.clone();
         tauri::async_runtime::spawn(async move { night.night_loop().await });
         let resume = player.clone();
@@ -420,6 +431,104 @@ impl Player {
         self.st.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn saved_queue(&self) -> Option<QueueSession<TrackDto>> {
+        let s=self.lock();
+        let track=s.order.get(s.pos).and_then(|&i|s.queue.get(i))?;
+        let position_ms=if s.loading {
+            self.pending_resume.lock().unwrap_or_else(|p|p.into_inner()).filter(|(id,_)|*id==track.id).map_or(0,|(_,ms)|ms)
+        } else if s.active { self.position_ms() } else { 0 };
+        let state=self.app.state::<AppState>();
+        Some(QueueSession {queue:s.queue.clone(),order:s.order.clone(),pos:s.pos,position_ms,
+            shuffle:s.shuffle,repeat:s.repeat,source:s.source,smart:s.smart,
+            smart_ids:s.smart_ids.iter().copied().collect(),was_playing:s.playing||s.loading,
+            wave_context:s.queue_context.clone(),mood:state.wave.mood(),vibe:state.wave.vibe()})
+    }
+
+    fn apply_saved_queue(&self, saved: QueueSession<TrackDto>) {
+        let Some(track)=saved.current().cloned() else {return};
+        let state=self.app.state::<AppState>();
+        state.wave.set_mood(if ["normal","fresh","familiar"].contains(&saved.mood.as_str()) {&saved.mood} else {"normal"});
+        state.wave.set_vibe(if crate::wave_vibe::is_vibe(&saved.vibe) {&saved.vibe} else {"any"});
+        state.wave.set_context(crate::wave::WaveContext::restore(&saved.wave_context));
+        let mut s=self.lock();
+        s.queue=saved.queue;s.order=saved.order;s.pos=saved.pos;s.shuffle=saved.shuffle;
+        s.repeat=saved.repeat;s.source=saved.source;s.smart=saved.smart;
+        let known:HashSet<u64>=s.queue.iter().map(|t|t.id).collect();
+        s.smart_ids=saved.smart_ids.into_iter().filter(|id|known.contains(id)).collect();
+        s.active=true;s.playing=false;s.loading=false;s.wave_fetching=false;s.failures=0;s.list_gen+=1;
+        s.queue_context=saved.wave_context;
+        *self.pending_resume.lock().unwrap_or_else(|p|p.into_inner())=Some((track.id,saved.position_ms));
+        self.needs_load.store(true,Ordering::SeqCst);
+    }
+
+    fn restore_session(&self) {
+        let state=self.app.state::<AppState>();
+        let saved=tauri::async_runtime::block_on(async {
+            let mut saved=state.db.kv_get::<StoredPlayback<TrackDto>>(SESSION_KEY).await.ok().flatten()?.0;
+            if saved.version!=1 || !saved.current.sanitize(|t|t.duration_ms) {return None;}
+            if saved.previous.as_mut().is_some_and(|q|!q.sanitize(|t|t.duration_ms)) {saved.previous=None;}
+            if let Ok(Some((cursor,_)))=state.db.kv_get::<PlaybackCursor>(CURSOR_KEY).await {
+                saved.apply_cursor(&cursor,|t|t.id,|t|t.duration_ms);
+            }
+            Some(saved)
+        });
+        if let Some(saved)=saved {
+            self.session_revision.store(saved.revision,Ordering::SeqCst);
+            *self.queue_undo.lock().unwrap_or_else(|p|p.into_inner())=saved.previous;
+            self.apply_saved_queue(saved.current);
+            tracing::info!("playback session restored paused");
+        }
+    }
+
+    /// One writer serializes snapshots and cursors; an old cursor never attaches
+    /// to another queue revision, even if a track appears more than once.
+    pub async fn persist_session(&self) -> AppResult<()> {
+        let _io=self.session_io.lock().await;
+        let state=self.app.state::<AppState>();
+        if self.session_dirty.swap(false,Ordering::SeqCst) {
+            if let Some(current)=self.saved_queue() {
+                let revision=self.session_revision.load(Ordering::SeqCst).wrapping_add(1);
+                let saved=StoredPlayback {version:1,revision,current,previous:self.queue_undo.lock().unwrap_or_else(|p|p.into_inner()).clone()};
+                if let Err(e)=state.db.kv_put(SESSION_KEY,&saved).await {self.session_dirty.store(true,Ordering::SeqCst);return Err(e);}
+                self.session_revision.store(revision,Ordering::SeqCst);
+            } else {
+                state.db.kv_delete(SESSION_KEY).await?;state.db.kv_delete(CURSOR_KEY).await?;return Ok(());
+            }
+        }
+        let cursor={let s=self.lock();s.current().map(|t|PlaybackCursor {revision:self.session_revision.load(Ordering::SeqCst),track_id:t.id,pos:s.pos,
+            position_ms:if s.loading {self.pending_resume.lock().unwrap_or_else(|p|p.into_inner()).filter(|(id,_)|*id==t.id).map_or(0,|(_,ms)|ms)} else {self.position_ms()}})};
+        if let Some(cursor)=cursor {state.db.kv_put(CURSOR_KEY,&cursor).await?;}
+        Ok(())
+    }
+
+    pub async fn shutdown_checkpoint(self:&Arc<Self>) -> AppResult<()> {
+        let open=self.listen_open.lock().unwrap_or_else(|p|p.into_inner()).take();
+        if let Some(open)=open {
+            self.app.state::<AppState>().db.listen_put(open.track_id,open.at,self.position_ms().min(open.duration_ms),open.duration_ms,false,open.wave).await?;
+        }
+        self.persist_session().await
+    }
+
+    async fn session_loop(self:Arc<Self>) {
+        let mut tick=tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tokio::select! {_=tick.tick()=>{},_=self.session_changed.notified()=>{tokio::time::sleep(Duration::from_millis(200)).await;}}
+            if let Err(error)=self.persist_session().await {tracing::debug!(%error,"saving playback session failed");}
+        }
+    }
+
+    pub fn undo_queue(self:&Arc<Self>) -> AppResult<()> {
+        if self.in_room() {return Err(AppError::Other("Очередью сейчас управляет комната".into()));}
+        let Some(mut saved)=self.queue_undo.lock().unwrap_or_else(|p|p.into_inner()).take() else {return Ok(());};
+        if !saved.sanitize(|t|t.duration_ms) {return Err(AppError::Other("Сохранённая очередь повреждена".into()));}
+        let play=saved.was_playing;
+        self.finalize_listen(false);self.generation.fetch_add(1,Ordering::SeqCst);self.out(AudioCmd::Stop);
+        self.prefetched.lock().unwrap_or_else(|p|p.into_inner()).clear();
+        self.apply_saved_queue(saved);self.emit();let _=self.app.emit("player:queue",());
+        if play {self.resume_raw();}
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let s = self.lock();
         Snapshot {
@@ -437,6 +546,7 @@ impl Player {
             recommended: s.current().is_some_and(|t| s.smart_ids.contains(&t.id)),
             speed: self.speed(),
             widget: self.external.load(Ordering::SeqCst),
+            can_undo_queue: self.queue_undo.lock().unwrap_or_else(|p|p.into_inner()).is_some(),
         }
     }
 
@@ -451,6 +561,7 @@ impl Player {
     }
 
     pub fn position_ms(&self) -> u64 {
+        if let Some((_,ms)) = *self.pending_resume.lock().unwrap_or_else(|p|p.into_inner()) { return ms; }
         if self.external.load(Ordering::SeqCst) {
             self.widget.position_ms()
         } else {
@@ -506,6 +617,7 @@ impl Player {
             items,
             upcoming: s.order.len().saturating_sub(s.pos + 1),
             source: s.source,
+            can_undo: self.queue_undo.lock().unwrap_or_else(|p|p.into_inner()).is_some(),
         }
     }
 
@@ -585,6 +697,8 @@ impl Player {
     }
 
     fn emit(&self) {
+        self.session_dirty.store(true,Ordering::SeqCst);
+        self.session_changed.notify_one();
         let snap = self.snapshot();
         tray::set_now_playing(&self.app, snap.track.as_ref(), snap.playing);
         self.push_presence(&snap, None);
@@ -671,7 +785,7 @@ impl Player {
 
     /// Loudness gain of a track: measured once (a few tens of ms), then cached.
     /// Loudness and the silence at both ends of a track: one pass over it, kept for the session.
-    /// The gain is 1 while normalization is off.
+    /// Effects decides whether to apply this gain, so toggling normalization works mid-track.
     async fn gain_for(&self, track_id: u64, data: &Arc<Vec<u8>>) -> fx::Analysis {
         let cached = self.gains.lock().unwrap_or_else(|e| e.into_inner()).get(&track_id).copied();
         let a = match cached {
@@ -684,15 +798,11 @@ impl Player {
                     gains.clear();
                 }
                 gains.insert(track_id, a);
-                tracing::debug!(track = track_id, gain = a.gain, start_ms = a.start_ms, end_ms = ?a.end_ms, "loudness and silence measured");
+                tracing::debug!(track = track_id, gain = a.gain, lufs=?a.lufs, true_peak_db=?a.true_peak_db, start_ms = a.start_ms, end_ms = ?a.end_ms, "loudness and silence measured");
                 a
             }
         };
-        if self.fx.normalize() {
-            a
-        } else {
-            fx::Analysis { gain: 1.0, ..a }
-        }
+        a
     }
 
     // ------------------------------------------------------- sleep timer
@@ -782,6 +892,12 @@ impl Player {
     }
 
     fn play_queue_raw(self: &Arc<Self>, tracks: Vec<TrackDto>, start: usize, source: QueueSource) {
+        if tracks.is_empty() {return;}
+        let previous=self.saved_queue();
+        *self.queue_undo.lock().unwrap_or_else(|p|p.into_inner())=previous;
+        *self.pending_resume.lock().unwrap_or_else(|p|p.into_inner())=None;
+        self.needs_load.store(false,Ordering::SeqCst);
+        let context=if source==QueueSource::Wave {self.app.state::<AppState>().wave.context().map_or(serde_json::Value::Null,|c|c.snapshot())} else {serde_json::Value::Null};
         let smart = {
             let mut s = self.lock();
             if tracks.is_empty() {
@@ -790,6 +906,7 @@ impl Player {
             let start = start.min(tracks.len() - 1);
             s.queue = tracks;
             s.source = source;
+            s.queue_context = context;
             s.active = true;
             s.failures = 0;
             s.list_gen += 1;
@@ -1154,6 +1271,10 @@ impl Player {
     }
 
     pub fn resume_raw(&self) {
+        if self.needs_load.swap(false,Ordering::SeqCst) {
+            if let Some(player)=self.self_ref.get().and_then(|w|w.upgrade()) {player.load_current();}
+            return;
+        }
         let mut s = self.lock();
         if s.active && !s.loading {
             self.out(AudioCmd::Play);
@@ -1174,11 +1295,21 @@ impl Player {
     }
 
     pub fn seek_raw(&self, ms: u64) {
+        let track=self.lock().current().cloned();
+        if self.needs_load.load(Ordering::SeqCst) || self.lock().loading {
+            if let Some(track)=track {
+                let ms=crate::playback_session::clamp_position(ms,track.duration_ms);
+                *self.pending_resume.lock().unwrap_or_else(|p|p.into_inner())=Some((track.id,ms));
+                self.session_changed.notify_one();let _=self.app.emit("player:seek",ms);
+            }
+            return;
+        }
         if self.lock().active {
             self.out(AudioCmd::Seek(Duration::from_millis(ms)));
             let snap = self.snapshot();
             self.push_presence(&snap, Some(ms));
             let _ = self.app.emit("player:seek", ms);
+            self.session_changed.notify_one();
         }
     }
 
@@ -1474,11 +1605,14 @@ impl Player {
     /// Wave: drop upcoming tracks of an artist the user just disliked.
     pub fn purge_artist(&self, user_id: u64) {
         self.lock().drop_upcoming(|t| t.user_id == user_id);
+        self.emit();
+        let _ = self.app.emit("player:queue", ());
     }
 
     // ----------------------------------------------------------- loading
 
     fn load_current(self: &Arc<Self>) {
+        self.needs_load.store(false,Ordering::SeqCst);
         // another track is wanted: the play that was going on (if it did not end by itself) is over, where it stood
         self.finalize_listen(false);
         let track = {
@@ -1488,6 +1622,10 @@ impl Player {
             s.playing = false;
             t
         };
+        {
+            let mut pending=self.pending_resume.lock().unwrap_or_else(|p|p.into_inner());
+            if pending.is_some_and(|(id,_)|id!=track.id) {*pending=None;}
+        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // a crossfade keeps the playing track going under the new one
         let crossfade = self.crossfade_next.swap(false, Ordering::SeqCst);
@@ -1563,7 +1701,8 @@ impl Player {
                             }
                             // a long track (a mix, a podcast) goes on from where it was left; a room starts everybody at 0:00
                             // together, and the silence is skipped only alone
-                            let resumed = if held || track.duration_ms < RESUME_MIN_MS { None } else { resume_at(&this.app.state::<AppState>(), track.id, track.duration_ms).await };
+                            let session_at=this.pending_resume.lock().unwrap_or_else(|p|p.into_inner()).take().filter(|(id,_)|*id==track.id).map(|(_,ms)|ms);
+                            let resumed = if held {None} else if session_at.is_some() {session_at} else if track.duration_ms < RESUME_MIN_MS {None} else {resume_at(&this.app.state::<AppState>(), track.id, track.duration_ms).await};
                             if let Some(ms) = resumed {
                                 let _ = this.app.emit("player:resumed", serde_json::json!({ "ms": ms }));
                             }
@@ -1583,7 +1722,8 @@ impl Player {
                             tracing::info!(track = track.id, "DRM-only stream: playing in SoundCloud's widget");
                             this.out(AudioCmd::Stop);
                             this.external.store(true, Ordering::SeqCst);
-                            this.widget.load(play_id, generation);
+                            let at=this.pending_resume.lock().unwrap_or_else(|p|p.into_inner()).take().filter(|(id,_)|*id==track.id).map_or(0,|(_,ms)|ms);
+                            this.widget.load_at(play_id, generation, at);
                         }
                     }
                     let widget = this.external.load(Ordering::SeqCst);
@@ -1610,6 +1750,7 @@ impl Player {
                 }
                 Err(e) => {
                     tracing::warn!(track = track.id, error = %e, "track load failed");
+                    this.needs_load.store(true,Ordering::SeqCst);
                     if this.hold_gen.load(Ordering::SeqCst) == generation {
                         let _ = this.app.emit("room:loaded", serde_json::json!({ "ok": false }));
                     }
@@ -1989,10 +2130,12 @@ impl Player {
                 let _ = self.app.emit("player:seek", self.position_ms());
             }
             AudioEvent::Error { generation, message } if generation == current => {
+                self.needs_load.store(true,Ordering::SeqCst);
                 let err = AppError::Audio(message);
                 self.emit_error(&err);
                 let failures = {
                     let mut s = self.lock();
+                    s.loading = false;
                     s.playing = false;
                     s.failures += 1;
                     s.failures

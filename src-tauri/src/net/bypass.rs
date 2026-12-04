@@ -40,7 +40,9 @@ static STARTED: OnceLock<()> = OnceLock::new();
 /// SoundCloud's own hosts: the site, the API, pictures and the audio.
 pub fn is_soundcloud(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    ["soundcloud.com", "sndcdn.com", "soundcloud.cloud"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
+    ["soundcloud.com", "sndcdn.com", "soundcloud.cloud"]
+        .iter()
+        .any(|d| h == *d || h.ends_with(&format!(".{d}")))
 }
 
 /// The setting from config.json → ui.scBypass: "auto" (default) | "on" | "off".
@@ -105,12 +107,15 @@ pub fn browser_args() -> &'static str {
         // always while the local proxy is there: «Свой сервер» may be picked later in this run
         if port != 0 {
             use base64::Engine as _;
-            let pac = format!(concat!(
-                "function FindProxyForURL(url, host) {{ host = host.toLowerCase(); ",
-                "if (url.substring(0, 6) == 'https:' && (host == 'soundcloud.com' || dnsDomainIs(host, '.soundcloud.com') ",
-                "|| dnsDomainIs(host, '.sndcdn.com') || dnsDomainIs(host, '.soundcloud.cloud'))) ",
-                "return 'PROXY 127.0.0.1:{port}; DIRECT'; return 'DIRECT'; }}"
-            ), port = port);
+            let pac = format!(
+                concat!(
+                    "function FindProxyForURL(url, host) {{ host = host.toLowerCase(); ",
+                    "if (url.substring(0, 6) == 'https:' && (host == 'soundcloud.com' || dnsDomainIs(host, '.soundcloud.com') ",
+                    "|| dnsDomainIs(host, '.sndcdn.com') || dnsDomainIs(host, '.soundcloud.cloud'))) ",
+                    "return 'PROXY 127.0.0.1:{port}; DIRECT'; return 'DIRECT'; }}"
+                ),
+                port = port
+            );
             let b64 = base64::engine::general_purpose::STANDARD.encode(pac);
             args.push_str(&format!(" --proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,{b64}"));
         }
@@ -174,30 +179,126 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
         tokio::io::copy_bidirectional(&mut client, &mut server).await?;
         return Ok(());
     }
-    let ips = if active() { super::doh::lookup(&host).await } else { Vec::new() };
-    let mut server = match ips.first() {
-        Some(ip) => TcpStream::connect((*ip, port)).await?,
-        None => TcpStream::connect(&target).await?,
-    };
-    server.set_nodelay(true)?;
-    client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
-    // the greeting, cut inside the site name
-    let mut buf = vec![0u8; 16 * 1024];
-    let n = client.read(&mut buf).await?;
-    if n == 0 {
+    if port != 443 {
+        client.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n").await?;
         return Ok(());
     }
+    client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
+    // A TCP read may end halfway through SNI. Wait for the complete TLS record.
+    let hello = tokio::time::timeout(std::time::Duration::from_secs(8), crate::tls_fragment::read_greeting(&mut client))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "client greeting timeout"))??;
     SERVED.fetch_add(1, Ordering::Relaxed);
-    // the browser windows always come here for SoundCloud: the greeting is cut only while the bypass is on
-    let parts = if active() { cut(&buf[..n], host.as_bytes()) } else { vec![buf[..n].to_vec()] };
-    for part in parts {
-        server.write_all(&part).await?;
-        server.flush().await?;
-        // its own packet for each piece
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-    }
+    let (mut server, reply) = match open_with_answer(&host, port, &hello).await {
+        Ok(answer) => answer,
+        Err(_) if on_failure(&format!("https://{host}/")) => open_with_answer(&host, port, &hello).await?,
+        Err(error) => return Err(error),
+    };
+    client.write_all(&reply).await?;
     tokio::io::copy_bidirectional(&mut client, &mut server).await?;
     Ok(())
+}
+
+type Route = (std::net::IpAddr, u8, std::time::Instant);
+static GOOD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Route>>> = std::sync::LazyLock::new(Default::default);
+
+/// Retry the greeting before exposing server bytes to the TLS client. HTTP requests
+/// and credentials are never replayed. TLS certificate validation stays end to end.
+async fn open_with_answer(host: &str, port: u16, hello: &[u8]) -> std::io::Result<(TcpStream, Vec<u8>)> {
+    use std::time::{Duration, Instant};
+    let cached = GOOD
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(host)
+        .copied()
+        .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(600));
+    let mut ips = if active() { super::doh::lookup(host).await } else { Vec::new() };
+    if ips.is_empty() {
+        ips = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "DNS timeout"))??
+            .map(|a| a.ip())
+            .collect();
+    }
+    ips.sort();
+    ips.dedup();
+    if let Some((ip, _, _)) = cached {
+        ips.retain(|p| *p != ip);
+        ips.insert(0, ip);
+    }
+    if ips.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no SoundCloud addresses"));
+    }
+    let mut strategies = if active() { vec![0, 1, 2, 3] } else { vec![3] };
+    if active() {
+        if let Some((_, strategy, _)) = cached {
+            strategies.retain(|s| *s != strategy);
+            strategies.insert(0, strategy);
+        }
+    }
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(14);
+    let mut last = std::io::Error::new(std::io::ErrorKind::TimedOut, "SoundCloud greeting timeout");
+    let mut failed_connect = std::collections::HashSet::new();
+    for strategy in strategies {
+        for ip in ips.iter().copied().take(4) {
+            if failed_connect.contains(&ip) {
+                continue;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let attempt = async {
+                let mut server = match tokio::time::timeout(Duration::from_millis(1000), TcpStream::connect((ip, port))).await {
+                    Ok(Ok(server)) => server,
+                    Ok(Err(e)) => {
+                        failed_connect.insert(ip);
+                        return Err(e);
+                    }
+                    Err(_) => {
+                        failed_connect.insert(ip);
+                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "server connect timeout"));
+                    }
+                };
+                server.set_nodelay(true)?;
+                let parts = crate::tls_fragment::plan(hello, host.as_bytes(), strategy);
+                let count = parts.len();
+                for (i, part) in parts.into_iter().enumerate() {
+                    server.write_all(&part).await?;
+                    if i + 1 < count {
+                        tokio::time::sleep(Duration::from_millis(if strategy == 0 { 5 } else { 25 })).await;
+                    }
+                }
+                let mut reply = vec![0; 16 * 1024];
+                let n = tokio::time::timeout(Duration::from_millis(1800), server.read(&mut reply))
+                    .await
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "server greeting timeout"))??;
+                if n == 0 || reply[0] == 0x15 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "server rejected greeting"));
+                }
+                reply.truncate(n);
+                Ok((server, reply))
+            };
+            match tokio::time::timeout_at(deadline, attempt).await {
+                Ok(Ok(answer)) => {
+                    if active() {
+                        GOOD.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(host.to_owned(), (ip, strategy, Instant::now()));
+                    }
+                    tracing::debug!(%host,%ip,strategy,ms=started.elapsed().as_millis() as u64,"bypass: server answered");
+                    return Ok(answer);
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(%host,%ip,strategy,%error,"bypass: greeting failed");
+                    last = error;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    GOOD.lock().unwrap_or_else(|p| p.into_inner()).remove(host);
+    Err(last)
 }
 
 /// SOCKS5 CONNECT to `host:port`, no password (sing-box's local inbound).
@@ -235,6 +336,7 @@ async fn socks_connect(s: &mut TcpStream, host: &str, port: u16) -> std::io::Res
 
 /// The first TLS record (a handshake) split in two records, the cut inside `name` when it is found.
 /// Anything else is passed as it is.
+#[cfg(test)]
 fn cut(data: &[u8], name: &[u8]) -> Vec<Vec<u8>> {
     if data.len() < 6 || data[0] != 0x16 {
         return vec![data.to_vec()];
@@ -244,7 +346,10 @@ fn cut(data: &[u8], name: &[u8]) -> Vec<Vec<u8>> {
         return vec![data.to_vec()];
     }
     let body = &data[5..5 + len];
-    let at = body.windows(name.len().max(1)).position(|w| w == name).map_or(len / 2, |p| p + (name.len() / 2).max(1));
+    let at = body
+        .windows(name.len().max(1))
+        .position(|w| w == name)
+        .map_or(len / 2, |p| p + (name.len() / 2).max(1));
     let at = at.clamp(1, len - 1);
     let record = |part: &[u8]| {
         let mut r = Vec::with_capacity(5 + part.len());
@@ -318,9 +423,19 @@ mod tests {
         let args = super::browser_args().to_owned();
         let dir = std::env::temp_dir().join("scdesk-pac-test");
         let pac = args.split(' ').find(|a| a.starts_with("--proxy-pac-url=")).unwrap().to_owned();
-        let out = tokio::task::spawn_blocking(move || std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-            .args(["--headless=new", "--disable-gpu", &format!("--user-data-dir={}", dir.display()), &pac, "--virtual-time-budget=8000", "--dump-dom", "https://soundcloud.com/"])
-            .output());
+        let out = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+                .args([
+                    "--headless=new",
+                    "--disable-gpu",
+                    &format!("--user-data-dir={}", dir.display()),
+                    &pac,
+                    "--virtual-time-budget=8000",
+                    "--dump-dom",
+                    "https://soundcloud.com/",
+                ])
+                .output()
+        });
         let out = tokio::time::timeout(std::time::Duration::from_secs(60), out).await.unwrap().unwrap().unwrap();
         let n = super::SERVED.load(std::sync::atomic::Ordering::Relaxed);
         println!("page bytes: {}, connections through the proxy: {n}", out.stdout.len());
