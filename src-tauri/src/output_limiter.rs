@@ -3,7 +3,7 @@
 use rodio::Source;
 use std::{collections::VecDeque, time::Duration};
 
-pub const CEILING: f32 = 0.8912509; // -1 dBFS sample peak
+pub const CEILING: f32 = 1.0; // Unity/full-scale bypass; reduce only actual overloads.
 
 pub struct OutputLimiter<S> {
     inner: S,
@@ -136,6 +136,24 @@ mod tests {
         let input: Vec<f32> = (0..8000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect();
         let output: Vec<_> = OutputLimiter::new(SamplesBuffer::new(2, 48000, input.clone())).collect();
         assert_eq!(output, input);
+    }
+    #[test]
+    fn disabled_eq_and_normalization_preserve_full_scale_playback() {
+        let input: Vec<f32> = (0..9600)
+            .flat_map(|i| {
+                let v = (i as f32 * std::f32::consts::TAU / 48.0).sin();
+                [v, v]
+            })
+            .collect();
+        let eq = crate::eq::Equalizer::new(
+            SamplesBuffer::new(2, 48000, input.clone()),
+            crate::eq::EqShared::new(crate::config::EqConfig::default()),
+        );
+        let fx = crate::fx::Effects::new(eq, crate::fx::FxShared::new(0.0, 1.0, false), 0.1);
+        let (controller, mixer) = rodio::dynamic_mixer::mixer::<f32>(2, 48000);
+        controller.add(fx);
+        let output: Vec<_> = OutputLimiter::new(mixer).collect();
+        assert_eq!(output, input, "bypassed playback must retain the original level");
     }
     #[test]
     fn stereo_is_linked_and_summed_overloads_stay_below_the_ceiling() {

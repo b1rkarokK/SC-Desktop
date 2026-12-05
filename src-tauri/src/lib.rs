@@ -10,6 +10,7 @@ pub mod tls_fragment;
 pub mod wave_preferences;
 pub mod output_limiter;
 pub mod loudness;
+pub mod volume;
 #[cfg(test)]
 #[path="config.rs"]
 pub mod config;

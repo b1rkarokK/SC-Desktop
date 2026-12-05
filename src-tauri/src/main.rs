@@ -37,6 +37,7 @@ mod tls_fragment;
 mod wave_preferences;
 mod output_limiter;
 mod loudness;
+mod volume;
 mod portable;
 mod secrets;
 mod state;

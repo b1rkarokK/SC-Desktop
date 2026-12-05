@@ -3,6 +3,12 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.4] - 2026-12-05
+
+- Desktop: fixed low playback volume. The slider now directly controls signal gain without an additional attenuation curve; the web player uses the same scale.
+- Desktop: EQ no longer turns down the entire track in advance when boosting individual bands. Preamp follows the displayed value, with the shared limiter protecting actual overloads.
+- Desktop: disabling EQ and normalization preserves the original signal level up to full volume. Removed the constant 1 dB output attenuation.
+
 ## [1.5.3] - 2026-12-04
 
 - Desktop: Wave settings now offer CLAP precision variants and a basic mode, model downloads and cancellation, and retention of all models or only the selected one. Recommendation memory survives model switches and can be cleared separately.

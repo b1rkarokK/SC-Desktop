@@ -73,34 +73,6 @@ fn peaking(fs: f32, f0: f32, gain_db: f32) -> Biquad {
     }
 }
 
-/// Gain of all the filters together at `hz`, in dB.
-fn response_db(filters: &[Biquad], fs: f32, hz: f64) -> f64 {
-    let w = 2.0 * std::f64::consts::PI * hz / f64::from(fs);
-    let (s1, c1) = w.sin_cos();
-    let (s2, c2) = (2.0 * w).sin_cos();
-    let mut db = 0.0;
-    for f in filters {
-        let (nr, ni) = (f.b0 + f.b1 * c1 + f.b2 * c2, -(f.b1 * s1 + f.b2 * s2));
-        let (dr, di) = (1.0 + f.a1 * c1 + f.a2 * c2, -(f.a1 * s1 + f.a2 * s2));
-        db += 10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di)).log10();
-    }
-    db
-}
-
-/// How much to turn the whole signal down so that the boosted bands do not push a loud track over full scale.
-/// The loudest point of the combined curve (neighbouring bands add up) plus the preamp.
-/// Overshoots are guarded once at the master output, after effects and crossfades.
-fn headroom_db(filters: &[Biquad], fs: f32, preamp_db: f32) -> f64 {
-    if filters.is_empty() {
-        return 0.0;
-    }
-    let top = (f64::from(fs) * 0.45).min(20_000.0);
-    let peak = (0..96)
-        .map(|i| response_db(filters, fs, 20.0 * (top / 20.0).powf(f64::from(i) / 95.0)))
-        .fold(f64::MIN, f64::max);
-    (peak + f64::from(preamp_db)).max(0.0)
-}
-
 pub struct Equalizer<S> {
     inner: S,
     shared: Arc<EqShared>,
@@ -153,8 +125,10 @@ impl<S: Source<Item = f32>> Equalizer<S> {
             .filter(|(f, g)| g.abs() >= 0.05 && **f < fs * 0.45)
             .map(|(f, g)| peaking(fs, *f, g.clamp(-12.0, 12.0)))
             .collect();
-        let down = headroom_db(&self.filters, fs, cfg.preamp);
-        self.preamp = 10f32.powf((cfg.preamp - down as f32) / 20.0);
+        // Honor the displayed gain. Reserving headroom for the largest possible
+        // EQ boost made even quiet passages and unrelated frequencies quieter.
+        // The shared output limiter handles actual peaks after all mixing.
+        self.preamp = 10f32.powf(cfg.preamp / 20.0);
         let need = self.filters.len() * self.channels as usize;
         if self.states.len() != need {
             self.states = vec![BiquadState::default(); need];
@@ -259,13 +233,11 @@ mod tests {
     fn a_boosted_band_makes_that_frequency_louder() {
         let flat = through(&EqShared::new(cfg(true, 5, 0.0, 0.0)), sine(44_100, 1000.0));
         let boosted = through(&EqShared::new(cfg(true, 5, 12.0, 0.0)), sine(44_100, 1000.0));
-        // +12 dB at the centre and -12 dB of linear headroom: the centre stays intact.
-        assert!((boosted / flat - 1.0).abs() < 0.1, "{}", boosted / flat);
+        assert!((boosted / flat - 3.981).abs() < 0.05, "{}", boosted / flat);
     }
 
     #[test]
-    fn a_bass_boost_on_a_loud_track_is_not_cut_off_flat() {
-        // a loud 60 Hz tone: +12 dB on the bass bands would be far over full scale without the headroom
+    fn a_loud_bass_boost_is_protected_at_the_shared_output() {
         let mut gains = [0.0; 10];
         gains[0] = 12.0;
         gains[1] = 12.0;
@@ -279,10 +251,13 @@ mod tests {
         let loud: Vec<f32> = (0..44_100)
             .map(|i| 0.95 * (2.0 * std::f32::consts::PI * 60.0 * i as f32 / 44_100.0).sin())
             .collect();
-        let out: Vec<f32> = Equalizer::new(SamplesBuffer::new(1, 44_100, loud), shared).collect();
+        let out: Vec<f32> = crate::output_limiter::OutputLimiter::new(Equalizer::new(SamplesBuffer::new(1, 44_100, loud), shared)).collect();
         let settled = &out[out.len() / 2..];
-        let flat_topped = settled.iter().filter(|x| x.abs() >= 0.999).count();
-        assert_eq!(flat_topped, 0, "{flat_topped} samples hit the ceiling");
+        assert!(
+            !settled.windows(3).any(|s| s[0].abs() > 0.99 && s[0] == s[1] && s[1] == s[2]),
+            "overload must not be flat-clipped"
+        );
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= crate::output_limiter::CEILING + 1e-6));
         assert!(settled.iter().any(|x| x.abs() > 0.5), "the bass is still there");
     }
 
@@ -297,10 +272,9 @@ mod tests {
     fn a_cut_band_makes_it_quieter_and_other_frequencies_stay() {
         let cut = through(&EqShared::new(cfg(true, 5, -12.0, 0.0)), sine(44_100, 1000.0));
         assert!((cut / 0.0707 - 0.251).abs() < 0.02, "{}", cut / 0.0707);
-        // 32 Hz is far from the 1 kHz band: almost untouched
-        // (it is only turned down with the whole signal for headroom: -12 dB, x0.251)
+        // Boosting 1 kHz must not turn an unrelated 32 Hz signal down.
         let far = through(&EqShared::new(cfg(true, 5, 12.0, 0.0)), sine(44_100, 32.0));
-        assert!((far / 0.0707 - 0.251).abs() < 0.04, "{}", far / 0.0707);
+        assert!((far / 0.0707 - 1.0).abs() < 0.04, "{}", far / 0.0707);
     }
 
     #[test]
@@ -309,6 +283,24 @@ mod tests {
         assert!((off / 0.0707 - 1.0).abs() < 0.01, "{}", off / 0.0707);
         let pre = through(&EqShared::new(cfg(true, 5, 0.0, -6.0)), sine(44_100, 1000.0));
         assert!((pre / 0.0707 - 0.501).abs() < 0.02, "{}", pre / 0.0707);
+    }
+
+    #[test]
+    fn headphone_profile_keeps_its_positive_preamp_with_normalization_off() {
+        let input: Vec<f32> = sine(44_100, 1000.0).into_iter().map(|x| x * 0.2).collect();
+        let baseline = rms(&input[input.len() / 2..]);
+        let settings = EqConfig {
+            enabled: true,
+            preamp: 6.0,
+            gains: [4.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0, 4.0, 4.5, 5.5],
+            preset: "custom".into(),
+        };
+        let eq = Equalizer::new(SamplesBuffer::new(1, 44_100, input), EqShared::new(settings));
+        let effects = crate::fx::Effects::new(eq, crate::fx::FxShared::new(0.0, 1.0, false), 0.1);
+        let output: Vec<f32> = crate::output_limiter::OutputLimiter::new(effects).collect();
+        let ratio = rms(&output[output.len() / 2..]) / baseline;
+        assert!(ratio > 1.9, "+6 dB preamp was silently attenuated: ratio={ratio}");
+        assert!(ratio < 2.8, "unexpected profile gain: ratio={ratio}");
     }
 
     #[test]
