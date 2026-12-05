@@ -64,6 +64,7 @@ struct Peer {
     kind: String,
     seen: i64,
     remote: Option<Value>,
+    parametric_eq: bool,
 }
 
 struct Pairing {
@@ -242,7 +243,7 @@ impl Devices {
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
             let digest = this.app.state::<AppState>().db.artist_bans_snapshot().await.ok().map(|r| crate::artist_bans::digest(&r));
-            this.send_link(json!({ "t": "pres", "dev": link.dev, "name": link.name, "kind": "pc", "ts": now_ms(), "artist_bans": digest }));
+            this.send_link(json!({ "t": "pres", "dev": link.dev, "name": link.name, "kind": "pc", "ts": now_ms(), "artist_bans": digest, "caps":{"peq":true} }));
         });
     }
 
@@ -268,9 +269,10 @@ impl Devices {
                 let new = {
                     let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     let new = !g.peers.contains_key(&from);
-                    let p = g.peers.entry(from.clone()).or_insert(Peer { name: String::new(), kind: "phone".into(), seen: 0, remote: None });
+                    let p = g.peers.entry(from.clone()).or_insert(Peer { name: String::new(), kind: "phone".into(), seen: 0, remote: None, parametric_eq: false });
                     p.name = v["name"].as_str().unwrap_or("").to_owned();
                     p.kind = v["kind"].as_str().unwrap_or("phone").to_owned();
+                    p.parametric_eq = v["caps"]["peq"].as_bool().unwrap_or(false);
                     p.seen = now_ms() / 1000;
                     new
                 };
@@ -728,13 +730,11 @@ impl Devices {
 
     /// The equalizer another device set: applied here and remembered; the window shows it.
     fn take_eq(&self, eq: &Value) {
-        let Ok(cfg) = serde_json::from_value::<crate::config::EqConfig>(eq.clone()) else { return };
-        if cfg.gains.iter().any(|g| !g.is_finite()) {
-            return;
-        }
         let Some(p) = self.player() else { return };
-        p.set_eq(cfg.clone());
         let state = self.app.state::<AppState>();
+        let current=state.config.get().eq;
+        let Some(cfg)=crate::config::EqConfig::from_peer(&current,eq) else {return;};
+        p.set_eq(cfg.clone());
         let device = p.current_device();
         let _ = state.config.update(|c| {
             c.eq = cfg.clone();
@@ -771,7 +771,11 @@ impl Devices {
     /// This computer set its equalizer: the others are told.
     pub fn tell_eq(&self, cfg: &crate::config::EqConfig) {
         let Some(link) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).link.clone() else { return };
-        self.send_link(json!({ "t": "eq", "dev": link.dev, "eq": cfg }));
+        if cfg.mode==crate::equalizer_config::EqMode::Parametric {
+            let targets:Vec<_>=self.inner.lock().unwrap_or_else(|e|e.into_inner()).peers.iter()
+                .filter(|(_,peer)|peer.parametric_eq).map(|(id,_)|id.clone()).collect();
+            for to in targets { self.send_link(json!({"t":"eq","dev":link.dev,"to":to,"eq":cfg})); }
+        } else { self.send_link(json!({ "t": "eq", "dev": link.dev, "eq": cfg })); }
     }
 
     fn player(&self) -> Option<Arc<Player>> {

@@ -9,6 +9,9 @@ import { Slider } from './slider';
 import { store } from './store';
 import { T } from './i18n';
 import { onRoom, room } from './views/rooms';
+import { ParametricEqPanel, defaultParametricBands, parametricResponse } from './parametric_eq';
+import { EqComparisonPanel } from './eq_comparison';
+import type { EqComparison } from './api';
 
 const BANDS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
 
@@ -58,8 +61,19 @@ export class EqPopover {
   private crossValue = h('span', { class: 'eq-val' });
   private normBtn: HTMLButtonElement;
   private onToggle?: (open: boolean, enabled: boolean) => void;
+  private mode = h('select',{class:'input select','aria-label':T('Режим эквалайзера')},
+    h('option',{value:'graphic',text:T('Обычный · 10 полос')}),h('option',{value:'parametric',text:T('Точный · частота и ширина')}));
+  private graphicBands!: HTMLElement;
+  private graphicScale!: HTMLElement;
+  private parametric = new ParametricEqPanel(bands=>{this.eq.parametric=bands;this.eq.enabled=true;this.commit(true);});
+  private comparison = new EqComparisonPanel();
 
   constructor() {
+    this.mode.addEventListener('change',()=>{
+      this.eq.mode=this.mode.value as 'graphic'|'parametric';
+      if(this.eq.mode==='parametric'&&!this.eq.parametric?.length)this.eq.parametric=defaultParametricBands();
+      this.commit(true);
+    });
     this.enabledBtn = h('button', { type: 'button', class: 'toggle', role: 'switch', 'aria-label': T('Эквалайзер') }, h('span', { class: 'toggle-knob' }));
     this.enabledBtn.addEventListener('click', () => {
       this.eq.enabled = !this.eq.enabled;
@@ -82,6 +96,7 @@ export class EqPopover {
     reset.addEventListener('click', () => {
       this.eq.gains = Array(10).fill(0);
       this.eq.preamp = 0;
+      this.eq.parametric = (this.eq.parametric??[]).map(b=>({...b,gain:0}));
       this.eq.preset = 'flat';
       this.commit(true);
     });
@@ -105,6 +120,7 @@ export class EqPopover {
     curveBox.append(curveSvg);
 
     const bands = h('div', { class: 'eq-bands' });
+    this.graphicBands = bands;
     BANDS.forEach((label, i) => {
       const val = h('span', { class: 'eq-val' });
       const s = new Slider(
@@ -166,11 +182,14 @@ export class EqPopover {
       h('div', { class: 'eq-head' }, h('span', { class: 'strong', text: T('Эквалайзер') }), this.enabledBtn, h('div', { class: 'spacer' }), reset, this.preset, close),
       this.deviceRow,
       this.note,
+      h('div',{class:'eq-mode'},this.mode),
       curveBox,
-      h('div', { class: 'eq-scale' }, h('span', { text: '+12' }), h('span', { text: '0' }), h('span', { text: '−12' })),
+      (this.graphicScale = h('div', { class: 'eq-scale' }, h('span', { text: '+12' }), h('span', { text: '0' }), h('span', { text: '−12' }))),
       bands,
+      this.parametric.el,
       h('div', { class: 'eq-pre' }, h('span', { class: 'muted small', text: T('Предусилитель') }), this.preampSlider.el, this.preampValue),
       effects,
+      this.comparison.el,
     );
     this.el.hidden = true;
     this.note.hidden = true;
@@ -189,13 +208,14 @@ export class EqPopover {
       void this.refreshDevice();
     });
     void listen('eq:device', () => void this.refreshDevice());
+    void listen<EqComparison>('eq:comparison',e=>this.comparison.update(e.payload));
     // a speed hotkey changed the effects behind our back
     void listen<FxConfig>('fx:changed', (e) => {
       this.fx = { ...e.payload };
       this.renderFx();
     });
     void this.refreshDevice();
-    store.on('player', () => (this.note.hidden = !store.snapshot?.widget));
+    store.on('player', () => {this.note.hidden=!store.snapshot?.widget;this.comparison.availability(this.eq.enabled&&!!store.snapshot?.track&&!store.snapshot.loading&&!store.snapshot.widget);});
     document.addEventListener('keydown', (e) => e.key === 'Escape' && this.open && this.setOpen(false));
     onRoom(() => this.renderFx());
   }
@@ -224,6 +244,9 @@ export class EqPopover {
     if (open) {
       void api.eqSet(this.eq, false).catch(() => undefined);
       void this.refreshDevice();
+      void this.comparison.load();
+    } else {
+      void this.comparison.stop();
     }
     this.onToggle?.(open, this.eq.enabled);
   }
@@ -245,6 +268,7 @@ export class EqPopover {
     if (room.active() && 'speed' in patch) return;
     this.fx = { ...this.fx, ...patch };
     this.renderFx();
+    this.comparison.availability(this.eq.enabled&&!!store.snapshot?.track&&!store.snapshot.loading&&!store.snapshot.widget);
     api.fxSet(this.fx, persist).catch((e) => toast(errorMessage(e), 'error'));
   }
 
@@ -279,6 +303,13 @@ export class EqPopover {
 
   /** The smooth line through the ten bands (the preamp lifts or lowers all of it). */
   private drawCurve(): void {
+    if(this.eq.mode==='parametric') {
+      const points=Array.from({length:101},(_,i)=>{
+        const db=parametricResponse(this.eq.parametric??[],20*1000**(i/100))+this.eq.preamp;
+        return `${i} ${(20-Math.max(-12,Math.min(12,db))*1.5).toFixed(2)}`;
+      });
+      const d='M '+points.join(' L ');this.curve.setAttribute('d',d);this.curveFill.setAttribute('d',d+' L 100 20 L 0 20 Z');return;
+    }
     const pts = this.eq.gains.map((g, i) => {
       const db = Math.max(-12, Math.min(12, g + this.eq.preamp));
       return [(i / 9) * 100, 20 - (db / 12) * 18] as const;
@@ -305,6 +336,10 @@ export class EqPopover {
   }
 
   private render(): void {
+    const parametric=this.eq.mode==='parametric';
+    this.el.classList.toggle('is-parametric',parametric);this.graphicScale.hidden=parametric;
+    this.mode.value=parametric?'parametric':'graphic';this.graphicBands.hidden=parametric;this.parametric.el.hidden=!parametric;
+    this.preset.hidden=parametric;this.parametric.update(this.eq.parametric??[]);
     this.enabledBtn.classList.toggle('is-on', this.eq.enabled);
     this.enabledBtn.setAttribute('aria-checked', String(this.eq.enabled));
     this.preset.value = PRESETS[this.eq.preset] ? this.eq.preset : 'custom';
@@ -317,5 +352,6 @@ export class EqPopover {
     this.preampValue.textContent = T('{0}{1} дБ', this.eq.preamp > 0 ? '+' : '', String(this.eq.preamp).replace('.', ','));
     this.el.classList.toggle('is-off', !this.eq.enabled);
     this.renderFx();
+    this.comparison.availability(this.eq.enabled&&!!store.snapshot?.track&&!store.snapshot.loading&&!store.snapshot.widget);
   }
 }

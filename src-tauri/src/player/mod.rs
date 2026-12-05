@@ -5,6 +5,7 @@ pub mod audio;
 pub mod eq;
 pub mod fx;
 pub mod decode;
+pub mod compare;
 mod widget;
 
 use std::{
@@ -289,6 +290,8 @@ pub struct Player {
     last_audio: Mutex<Option<(u64, Arc<Vec<u8>>)>>,
     eq: Arc<EqShared>,
     fx: Arc<FxShared>,
+    compare_seq: Arc<AtomicU64>,
+    compare_state: Mutex<compare::Status>,
     /// name of the output device the stream plays to
     device: Mutex<Option<String>>,
     /// generation of the track a room asked to hold paused at 0:00 once it is loaded (0: none)
@@ -363,6 +366,8 @@ impl Player {
             last_audio: Mutex::new(None),
             eq,
             fx,
+            compare_seq: Arc::new(AtomicU64::new(0)),
+            compare_state: Mutex::new(compare::Status::default()),
             device: Mutex::new(None),
             hold_gen: AtomicU64::new(0),
             room_held: std::sync::atomic::AtomicBool::new(false),
@@ -752,6 +757,7 @@ impl Player {
     /// In a room the speed effect is off for everybody (it would pull the tracks apart).
     pub fn set_speed_lock(&self, locked: bool) {
         if self.fx.locked() != locked {
+            self.reset_eq_comparison();
             self.fx.set_locked(locked);
             self.emit();
         }
@@ -771,16 +777,101 @@ impl Player {
     }
 
     pub fn set_eq(&self, cfg: EqConfig) {
-        self.eq.set(cfg);
+        if self.eq.set(cfg) { self.reset_eq_comparison(); }
     }
 
     pub fn set_fx(&self, cfg: &FxConfig) {
+        self.reset_eq_comparison();
         self.fx.set(cfg.reverb, cfg.speed, cfg.normalize);
         let cross = cfg.crossfade.clamp(0.0, 12.0);
         *self.crossfade.lock().unwrap_or_else(|e| e.into_inner()) = cross;
         self.audio.send(AudioCmd::Crossfade(Duration::from_secs_f32(cross)));
         // the UI clock and Discord follow the new speed
         self.emit();
+    }
+
+    pub fn eq_comparison(&self) -> compare::Status {
+        self.compare_state.lock().unwrap_or_else(|p|p.into_inner()).clone()
+    }
+
+    pub fn reset_eq_comparison(&self) -> compare::Status {
+        self.compare_seq.fetch_add(1, Ordering::SeqCst);
+        let mut status = self.compare_state.lock().unwrap_or_else(|p|p.into_inner());
+        let changed = !matches!(status.phase, compare::Phase::Off);
+        *status = compare::Status::default();
+        self.eq.compare(1.0,0.0);
+        if changed { let _ = self.app.emit("eq:comparison", &*status); }
+        status.clone()
+    }
+
+    pub fn prepare_eq_comparison(self: &Arc<Self>) -> AppResult<compare::Status> {
+        let ticket = self.compare_seq.fetch_add(1,Ordering::SeqCst)+1;
+        let context=(|| {
+        let snapshot = self.snapshot();
+        if snapshot.widget { return Err(AppError::Other("Сравнение недоступно в плеере SoundCloud".into())); }
+        if snapshot.loading { return Err(AppError::Other("Дождитесь загрузки трека".into())); }
+        let config = self.eq.config();
+        if !config.enabled { return Err(AppError::Other("Сначала включите эквалайзер".into())); }
+        let id = snapshot.track.as_ref().ok_or_else(||AppError::Other("Сначала включите трек".into()))?.id;
+        let data = self.audio_of(id).ok_or_else(||AppError::Other("Дождитесь загрузки трека".into()))?;
+        let gain = self.gains.lock().unwrap_or_else(|p|p.into_inner()).get(&id).map(|a|a.gain)
+            .ok_or_else(||AppError::Other("Дождитесь загрузки трека".into()))?;
+        Ok::<_,AppError>((snapshot,config,id,data,gain))
+        })();
+        let (snapshot,config,id,data,gain)=match context {
+            Ok(value)=>value,
+            Err(error)=>{
+                let mut status=self.compare_state.lock().unwrap_or_else(|p|p.into_inner());
+                if self.compare_seq.load(Ordering::SeqCst)==ticket {
+                    self.eq.compare(1.0,0.0);
+                    *status=compare::Status {phase:compare::Phase::Error,error:Some(error.to_string()),..Default::default()};
+                    let _ = self.app.emit("eq:comparison",&*status);
+                }
+                return Err(error);
+            }
+        };
+        {
+            let mut status = self.compare_state.lock().unwrap_or_else(|p|p.into_inner());
+            if self.compare_seq.load(Ordering::SeqCst)!=ticket {return Ok(status.clone());}
+            self.eq.compare(1.0,0.0);
+            *status = compare::Status { phase:compare::Phase::Preparing,track_id:Some(id),..Default::default() };
+            let _ = self.app.emit("eq:comparison", &*status);
+        }
+        let fx = FxConfig { speed:self.fx.speed(),reverb:self.fx.reverb(),normalize:self.fx.normalize(),crossfade:0.0 };
+        let seq = self.compare_seq.clone();
+        let prepared=self.eq_comparison();
+        let this=self.clone();
+        tauri::async_runtime::spawn(async move {
+        let result = tauri::async_runtime::spawn_blocking(move ||
+            compare::analyse(data,config,fx,gain,snapshot.position_ms,||seq.load(Ordering::SeqCst)!=ticket)).await;
+        let mut status = this.compare_state.lock().unwrap_or_else(|p|p.into_inner());
+        if this.compare_seq.load(Ordering::SeqCst)!=ticket { return; }
+        match result {
+            Ok(Ok(Some(matched))) => {
+                this.eq.compare(matched.equalized_gain,0.0);
+                *status=compare::Status { phase:compare::Phase::Ready,original:false,track_id:Some(id),matched:Some(matched),error:None };
+            }
+            Ok(Ok(None)) => { *status=compare::Status::default(); }
+            error => {
+                let message=match error {Ok(Err(e))=>e,_=>"Не удалось подготовить сравнение"};
+                *status=compare::Status { phase:compare::Phase::Error,error:Some(message.into()),..Default::default() };
+            }
+        }
+        let _ = this.app.emit("eq:comparison", &*status);
+        });
+        Ok(prepared)
+    }
+
+    pub fn select_eq_comparison(&self, original: bool) -> AppResult<compare::Status> {
+        let current=self.current().map(|t|t.id);
+        let mut status=self.compare_state.lock().unwrap_or_else(|p|p.into_inner());
+        if status.track_id!=current { return Err(AppError::Other("Трек изменился: подготовьте сравнение заново".into())); }
+        if !matches!(status.phase,compare::Phase::Ready) { return Err(AppError::Other("Сначала подготовьте сравнение".into())); }
+        let matched=status.matched.as_ref().ok_or_else(||AppError::Other("Сначала подготовьте сравнение".into()))?;
+        if original {self.eq.compare(0.0,matched.original_gain);} else {self.eq.compare(matched.equalized_gain,0.0);}
+        status.original=original;
+        let _ = self.app.emit("eq:comparison", &*status);
+        Ok(status.clone())
     }
 
     /// Loudness gain of a track: measured once (a few tens of ms), then cached.
@@ -1295,6 +1386,7 @@ impl Player {
     }
 
     pub fn seek_raw(&self, ms: u64) {
+        self.reset_eq_comparison();
         let track=self.lock().current().cloned();
         if self.needs_load.load(Ordering::SeqCst) || self.lock().loading {
             if let Some(track)=track {
@@ -1612,6 +1704,7 @@ impl Player {
     // ----------------------------------------------------------- loading
 
     fn load_current(self: &Arc<Self>) {
+        self.reset_eq_comparison();
         self.needs_load.store(false,Ordering::SeqCst);
         // another track is wanted: the play that was going on (if it did not end by itself) is over, where it stood
         self.finalize_listen(false);
@@ -1775,6 +1868,7 @@ impl Player {
 
     /// A short listen to `track` over the playing one: from a third in, while the user holds the key.
     pub async fn preview(self: &Arc<Self>, track: TrackDto) -> AppResult<()> {
+        self.reset_eq_comparison();
         let seq = self.preview_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let data = match self.audio_of(track.id) {
             Some(d) => d,
@@ -2050,6 +2144,7 @@ impl Player {
 
     /// The output device changed: its own equalizer, if it has one, takes over.
     fn on_device(self: &Arc<Self>, name: String) {
+        self.reset_eq_comparison();
         *self.device.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
         let _ = self.app.emit("audio:device", &name);
         let state = self.app.state::<AppState>();
@@ -2092,6 +2187,7 @@ impl Player {
         match ev {
             AudioEvent::NearEnd { generation } if generation == current => self.start_crossfade(),
             AudioEvent::Ended { generation } if generation == current => {
+                self.reset_eq_comparison();
                 let _ = self.app.emit("player:ended", ());
                 if self.sleep_after_track() {
                     {
@@ -2130,6 +2226,7 @@ impl Player {
                 let _ = self.app.emit("player:seek", self.position_ms());
             }
             AudioEvent::Error { generation, message } if generation == current => {
+                self.reset_eq_comparison();
                 self.needs_load.store(true,Ordering::SeqCst);
                 let err = AppError::Audio(message);
                 self.emit_error(&err);

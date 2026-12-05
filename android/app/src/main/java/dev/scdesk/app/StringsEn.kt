@@ -174,6 +174,7 @@ val STRINGS_EN: Map<String, String> = mapOf(
     "Ночь (тихо)" to "Night (quiet)",
     "Эквалайзер" to "Equalizer",
     "Настройки общие с компьютером: что меняете здесь, меняется и там." to "The settings are shared with the computer: what you change here changes there too.",
+    "Обычные полосы общие с компьютером. Точный режим с выбором частоты и предусилитель доступны на ПК." to "Graphic bands are shared with the computer. Parametric frequency control and preamp are available on PC.",
     "У телефона полос меньше, чем у компьютера: значения между ними выравниваются." to "The phone has fewer bands than the computer: the values between them are smoothed.",
     "СЕГОДНЯ" to "TODAY",
     "ВЧЕРА" to "YESTERDAY",

@@ -1,0 +1,62 @@
+// UI contract in an isolated headless browser; does not play sound or access an account.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+const {chromium}=await import('../.tools/ui-test/node_modules/playwright-core/index.mjs');
+const root=path.resolve(import.meta.dirname,'..');
+await fs.writeFile(path.join(root,'.tools/parametric-eq-fixture.html'),`<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/src/styles.css"><body><div id="toasts"></div><script type="module">
+localStorage.setItem('scdesk.lang',new URL(location.href).searchParams.get('lang')||'ru');
+const callbacks=new Map(),events=new Map();let sequence=0;
+window.__TAURI_INTERNALS__={transformCallback:callback=>{callbacks.set(++sequence,callback);return sequence},unregisterCallback:()=>{},invoke:async(command,args)=>{if(command==='plugin:event|listen'){events.set(args.event,callbacks.get(args.handler));return ++sequence}return null}};
+const emit=(name,payload)=>events.get(name)?.({event:name,id:1,payload:structuredClone(payload)});
+const {api}=await import('/src/ui/api.ts');const {store}=await import('/src/ui/store.ts');
+const {EqPopover}=await import('/src/ui/eq_popover.ts');const {parametricResponse}=await import('/src/ui/parametric_eq.ts');
+window.response=parametricResponse;window.saved={enabled:true,preamp:6,gains:[4,4,4,0,0,0,0,4,4.5,5.5],preset:'custom'};
+window.fx={speed:1,reverb:0,normalize:false,crossfade:0};window.calls=[];
+const off=()=>({phase:'off',original:false,track_id:null,matched:null,error:null});let state=off(),generation=0;
+api.eqSet=async(eq,persist)=>{window.calls.push(['eq',persist]);if(JSON.stringify(eq)!==JSON.stringify(window.saved)){generation++;state=off();emit('eq:comparison',state)}window.saved=structuredClone(eq)};
+api.fxSet=async(fx)=>{window.fx=structuredClone(fx)};api.eqDeviceGet=async()=>({device:'QA Headphones',per_device:true,known:true});
+api.eqPerDeviceSet=async()=>{};api.eqComparisonGet=async()=>structuredClone(state);
+api.eqComparisonPrepare=async()=>{const ticket=++generation;state={...off(),phase:'preparing',track_id:1};emit('eq:comparison',state);setTimeout(()=>{if(ticket!==generation)return;state={...off(),phase:'ready',track_id:1,matched:{original_lufs:-20,equalized_lufs:-14,original_gain:1,equalized_gain:0.501187,start_ms:0,seconds:30}};emit('eq:comparison',state)},200);return structuredClone(state)};
+api.eqComparisonSelect=async(original)=>{state={...state,original};emit('eq:comparison',state);return structuredClone(state)};
+api.eqComparisonStop=async()=>{generation++;state=off();emit('eq:comparison',state);return structuredClone(state)};
+window.abState=()=>state;
+store.snapshot={track:{id:1,title:'QA',artist:'Test',duration_ms:120000,user_id:1},playing:true,loading:false,widget:false,volume:0.3};
+window.playerStore=store;window.panel=new EqPopover();document.body.append(window.panel.el);window.panel.init(window.saved,window.fx,()=>{});window.panel.toggle();window.ready=true;
+</script></body></html>`);
+const server=await createServer({root,configFile:path.join(root,'vite.config.ts'),server:{host:'127.0.0.1',port:0,strictPort:false}});
+let browser;
+try{
+ await server.listen();browser=await chromium.launch({executablePath:process.env.BROWSER_EXE||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true,args:['--no-proxy-server','--disable-gpu']});
+ const origin='http://127.0.0.1:'+server.httpServer.address().port;
+ const page=await browser.newPage({viewport:{width:1000,height:950}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(origin+'/.tools/parametric-eq-fixture.html',{waitUntil:'domcontentloaded'});await page.waitForFunction(()=>window.ready);
+ const mode=page.getByRole('combobox',{name:'Режим эквалайзера'});await mode.selectOption('parametric');
+ assert.equal(await page.locator('.peq-row').count(),3);
+ const set=async(name,value)=>{const input=page.getByRole('spinbutton',{name,exact:true});await input.fill(value);await input.press('Tab');};
+ await set('Частота полосы 1','1500');await set('Усиление полосы 1','6');await set('Ширина полосы 1','6');
+ assert.deepEqual(await page.evaluate(()=>window.saved.parametric[0]),{enabled:true,hz:1500,gain:6,q:6});
+ assert.equal(await page.evaluate(()=>window.saved.preamp),6);assert.equal(await page.evaluate(()=>window.fx.normalize),false);
+ assert.equal(await page.evaluate(()=>window.playerStore.snapshot.volume),0.3);
+ const response=await page.evaluate(()=>window.response([{enabled:true,hz:1500,gain:6,q:1}],1500));assert(Math.abs(response-6)<0.0001);
+ await mode.selectOption('graphic');await mode.selectOption('parametric');assert.equal(await page.getByRole('spinbutton',{name:'Частота полосы 1',exact:true}).inputValue(),'1500');
+ await set('Частота полосы 2','25000');assert.equal(await page.getByRole('spinbutton',{name:'Частота полосы 2',exact:true}).inputValue(),'20000');
+ for(let i=3;i<8;i++)await page.getByRole('button',{name:'Добавить полосу',exact:true}).click();
+ assert(await page.getByRole('button',{name:'Добавить полосу',exact:true}).isDisabled());
+ await page.getByRole('button',{name:'Удалить полосу 8',exact:true}).click();assert.equal(await page.locator('.peq-row').count(),7);
+ await page.getByRole('switch',{name:'Включить полосу 1',exact:true}).click();assert.equal(await page.evaluate(()=>window.saved.parametric[0].enabled),false);
+ await page.getByRole('button',{name:'Сбросить',exact:true}).click();assert.equal(await page.evaluate(()=>window.saved.preamp),0);
+ const compare=page.getByRole('button',{name:'Сравнить при равной громкости',exact:true});await compare.click();
+ await page.getByRole('button',{name:'A · Без эквалайзера',exact:true}).click();assert.equal(await page.getByRole('button',{name:'A · Без эквалайзера',exact:true}).getAttribute('aria-pressed'),'true');
+ await page.getByRole('button',{name:'B · С эквалайзером',exact:true}).click();assert.equal(await page.getByRole('button',{name:'B · С эквалайзером',exact:true}).getAttribute('aria-pressed'),'true');
+ for(const theme of ['dark','light','black']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.screenshot({path:path.join(root,'.tools',`parametric-eq-${theme}.png`),fullPage:true});}
+ await page.getByRole('button',{name:'Закрыть',exact:true}).click();await page.waitForFunction(()=>window.abState().phase==='off');
+ await page.evaluate(()=>window.panel.toggle());await compare.click();await page.getByRole('button',{name:'Отменить',exact:true}).click();
+ await page.waitForTimeout(300);assert.equal(await page.evaluate(()=>window.abState().phase),'off');
+ await page.evaluate(()=>{window.playerStore.snapshot.widget=true;window.playerStore.emit('player')});assert(await compare.isDisabled());
+ await page.setViewportSize({width:600,height:650});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+ await page.goto(origin+'/.tools/parametric-eq-fixture.html?lang=en',{waitUntil:'domcontentloaded'});await page.waitForFunction(()=>window.ready);
+ await page.getByRole('combobox',{name:'Equalizer mode'}).selectOption('parametric');assert.equal(await page.getByRole('button',{name:'Add band',exact:true}).count(),1);
+ assert.deepEqual(errors,[]);console.log('Parametric EQ UI passed: modes, frequency/gain/Q, limit, retained profiles, graph, A/B, cancel, close, widget gating, themes and English.');
+}finally{await browser?.close();await server.close();}

@@ -7,14 +7,18 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /** The equalizer as the computer has it: 10 bands from 32 Hz to 16 kHz, ±12 dB (src-tauri/src/config.rs EqConfig). */
-data class EqState(val enabled: Boolean = false, val gains: List<Float> = List(10) { 0f }, val preset: String = "flat") {
-    fun toJson(): JSONObject = JSONObject().put("enabled", enabled).put("preamp", 0.0).put("gains", JSONArray(gains.map { it.toDouble() })).put("preset", preset)
+data class EqState(val enabled: Boolean = false, val gains: List<Float> = List(10) { 0f }, val preset: String = "flat", val preamp: Float = 0f) {
+    // Preserve the computer's preamp; the phone's system effect has fixed bands only.
+    fun toJson(): JSONObject = JSONObject().put("enabled", enabled).put("preamp", preamp.toDouble()).put("gains", JSONArray(gains.map { it.toDouble() })).put("preset", preset).put("mode", "graphic")
 
     companion object {
         fun fromJson(j: JSONObject): EqState? {
+            if (j.optString("mode", "graphic") != "graphic") return null
             val g = j.optJSONArray("gains") ?: return null
             if (g.length() != 10) return null
-            return EqState(j.optBoolean("enabled"), (0 until 10).map { g.optDouble(it).toFloat().coerceIn(-12f, 12f) }, j.optString("preset", "custom"))
+            val gains=(0 until 10).map { g.optDouble(it,0.0).toFloat().let { v -> if(v.isFinite())v.coerceIn(-12f,12f) else 0f } }
+            val preamp=j.optDouble("preamp",0.0).toFloat().let { if(it.isFinite())it.coerceIn(-60f,24f) else 0f }
+            return EqState(j.optBoolean("enabled"), gains, j.optString("preset", "custom"),preamp)
         }
     }
 }

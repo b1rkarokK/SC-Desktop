@@ -1751,6 +1751,25 @@ select {
   opacity: 0.45;
 }
 
+.eq-mode, .peq-panel { grid-column: 1 / -1; }
+.eq-mode select { width: 100%; }
+.peq-panel > p { margin: 0 0 10px; }
+.peq-row, .peq-labels {
+  display: grid;
+  grid-template-columns: 32px minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) 28px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.peq-row input { width: 100%; min-width: 0; }
+.peq-row.is-disabled input { opacity: 0.5; }
+.eq-pop.is-parametric .eq-curve { grid-column: 1 / -1; height: 80px; padding: 0; }
+.eq-pop.is-off .peq-panel { opacity: 0.6; }
+.eq-comparison { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 10px; }
+.eq-comparison-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.eq-comparison p { margin: 8px 0 0; }
+.eq-comparison button[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); }
+
 /* -------------------------------------------------------------- lyrics */
 
 .ly-head {

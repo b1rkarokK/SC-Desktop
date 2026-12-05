@@ -2067,6 +2067,7 @@ pub fn sleep_get(player: State<'_, Arc<Player>>) -> crate::player::SleepState {
 
 #[tauri::command]
 pub fn eq_set(app: AppHandle, state: State<'_, AppState>, player: State<'_, Arc<Player>>, eq: EqConfig, persist: bool) -> Cmd<()> {
+    let eq=eq.normalized();
     player.set_eq(eq.clone());
     if persist {
         // a phone linked to this computer takes the same equalizer
@@ -2086,6 +2087,18 @@ pub fn eq_set(app: AppHandle, state: State<'_, AppState>, player: State<'_, Arc<
     }
     Ok(())
 }
+
+#[tauri::command]
+pub fn eq_comparison_get(player: State<'_,Arc<Player>>) -> crate::player::compare::Status { player.eq_comparison() }
+
+#[tauri::command]
+pub fn eq_comparison_prepare(player: State<'_,Arc<Player>>) -> Cmd<crate::player::compare::Status> { player.inner().prepare_eq_comparison() }
+
+#[tauri::command]
+pub fn eq_comparison_select(player: State<'_,Arc<Player>>, original: bool) -> Cmd<crate::player::compare::Status> { player.select_eq_comparison(original) }
+
+#[tauri::command]
+pub fn eq_comparison_stop(player: State<'_,Arc<Player>>) -> crate::player::compare::Status { player.reset_eq_comparison() }
 
 #[derive(serde::Serialize)]
 pub struct EqDevice {

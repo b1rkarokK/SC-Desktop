@@ -17,6 +17,7 @@ mod download_parts;
 mod download_jobs;
 mod download_queue;
 mod artist_bans;
+mod equalizer_config;
 mod error;
 mod fingerprint;
 mod geniusweb;
@@ -461,6 +462,10 @@ fn main() {
             commands::lyrics_index_run,
             commands::viz_set,
             commands::eq_set,
+            commands::eq_comparison_get,
+            commands::eq_comparison_prepare,
+            commands::eq_comparison_select,
+            commands::eq_comparison_stop,
             commands::audio_devices,
             commands::audio_device_set,
             commands::eq_device_get,

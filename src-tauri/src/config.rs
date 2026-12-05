@@ -15,7 +15,7 @@ pub const DISCORD_APP_ID: &str = "1557882934890078278";
 /// Keep it close to the current stable Chrome; editable in Settings.
 pub const DEFAULT_CHROME_VERSION: u32 = 152;
 
-pub const EQ_BANDS: [f32; 10] = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+pub use crate::equalizer_config::{EqConfig, EQ_BANDS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -23,23 +23,6 @@ pub enum NetMode {
     #[default]
     Direct,
     Proxy,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct EqConfig {
-    pub enabled: bool,
-    /// dB, applied before the bands
-    pub preamp: f32,
-    /// dB per band, see `EQ_BANDS`
-    pub gains: [f32; 10],
-    pub preset: String,
-}
-
-impl Default for EqConfig {
-    fn default() -> Self {
-        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "flat".into() }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -14,6 +14,7 @@ pub mod volume;
 pub mod download_parts;
 pub mod download_jobs;
 pub mod artist_bans;
+pub mod equalizer_config;
 #[cfg(test)]
 #[path="db/artist_bans.rs"]
 mod artist_bans_store;
@@ -29,6 +30,9 @@ mod decode;
 #[cfg(test)]
 #[path="player/fx.rs"]
 mod fx;
+#[cfg(test)]
+#[path="player/compare.rs"]
+mod audio_compare;
 #[cfg(test)]
 #[path="player/audio.rs"]
 mod audio;

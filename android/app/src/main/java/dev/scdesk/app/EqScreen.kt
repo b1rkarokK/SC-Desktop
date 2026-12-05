@@ -50,9 +50,9 @@ internal fun EqScreen(app: App, onClose: () -> Unit) {
                 contentAlignment = if (state.enabled) Alignment.CenterEnd else Alignment.CenterStart,
             ) { Box(Modifier.size(24.dp).clip(RoundedCornerShape(12.dp)).background(if (state.enabled) C.bg else C.muted)) }
         }
-        Text("Настройки общие с компьютером: что меняете здесь, меняется и там.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+        Text("Обычные полосы общие с компьютером. Точный режим с выбором частоты и предусилитель доступны на ПК.", color = C.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            EqMap.presets.forEach { (id, label, gains) -> Chip(label, state.preset == id) { set(EqState(true, gains, id)) } }
+            EqMap.presets.forEach { (id, label, gains) -> Chip(label, state.preset == id) { set(state.copy(enabled=true,gains=gains,preset=id)) } }
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             state.gains.forEachIndexed { i, g ->
@@ -61,7 +61,7 @@ internal fun EqScreen(app: App, onClose: () -> Unit) {
                     Slider(
                         value = g, onValueChange = { v ->
                             val next = state.gains.toMutableList().also { it[i] = (v * 2).toInt() / 2f }
-                            set(EqState(true, next, "custom"))
+                            set(state.copy(enabled=true,gains=next,preset="custom"))
                         },
                         valueRange = -12f..12f, modifier = Modifier.weight(1f),
                         colors = SliderDefaults.colors(thumbColor = C.text, activeTrackColor = C.accent, inactiveTrackColor = C.panel2),

@@ -127,6 +127,15 @@ export interface EqConfig {
   preamp: number;
   gains: number[];
   preset: string;
+  mode?: 'graphic' | 'parametric';
+  parametric?: ParametricBand[];
+}
+
+export interface ParametricBand { enabled: boolean; hz: number; gain: number; q: number }
+
+export interface EqComparison {
+  phase: 'off'|'preparing'|'ready'|'error'; original: boolean; track_id: number|null; error: string|null;
+  matched: { original_lufs: number; equalized_lufs: number; original_gain: number; equalized_gain: number; start_ms: number; seconds: number }|null;
 }
 
 export interface FxConfig {
@@ -430,6 +439,10 @@ export interface DownloadJob {
 }
 
 export const api = {
+  eqComparisonGet: () => invoke<EqComparison>('eq_comparison_get'),
+  eqComparisonPrepare: () => invoke<EqComparison>('eq_comparison_prepare'),
+  eqComparisonSelect: (original: boolean) => invoke<EqComparison>('eq_comparison_select',{original}),
+  eqComparisonStop: () => invoke<EqComparison>('eq_comparison_stop'),
   authStatus: () => invoke<AuthStatus>('auth_status'),
   authVerify: () => invoke<AuthStatus>('auth_verify'),
   authSave: (clientId: string, oauthToken: string) => invoke<AuthStatus>('auth_save', { clientId, oauthToken }),
