@@ -67,7 +67,15 @@ class Link(private val app: App) {
     }
 
     fun present() {
-        send(JSONObject().put("t", "pres").put("dev", store.deviceId).put("name", store.deviceName).put("kind", "phone").put("ts", System.currentTimeMillis()))
+        send(JSONObject().put("t", "pres").put("dev", store.deviceId).put("name", store.deviceName).put("kind", "phone").put("ts", System.currentTimeMillis()).put("artist_bans", app.wave.artistBansDigest()))
+    }
+
+    fun sendArtistBans(records: List<ArtistBan> = app.wave.artistBansSnapshot(), to: String? = null) {
+        records.chunked(ArtistBans.CHUNK).forEach { chunk ->
+            val message = JSONObject().put("t", "artist_bans").put("v", 1).put("dev", store.deviceId).put("records", ArtistBans.array(chunk))
+            if (to != null) message.put("to", to)
+            send(message)
+        }
     }
 
     /** The player changed (told by the engine on every event): the others hear of a new track, play / pause, volume. */
@@ -115,6 +123,11 @@ class Link(private val app: App) {
                     present()
                     tellState(true)
                 }
+                val digest = m.optString("artist_bans")
+                if (digest.length == 64 && digest != app.wave.artistBansDigest()) {
+                    sendArtistBans(to = from)
+                    send(JSONObject().put("t", "artist_bans_req").put("v", 1).put("dev", store.deviceId).put("to", from))
+                }
             }
             "st" -> {
                 val t = m.optJSONObject("track")?.let { Track(it.optLong("id"), it.optString("title"), it.optString("artist"), it.optLong("dur"), it.optString("art").takeIf { a -> a.isNotEmpty() && a != "null" }) }
@@ -138,6 +151,15 @@ class Link(private val app: App) {
             }
             "rpcr" -> pending[m.optString("id")]?.complete(m.optJSONObject("r") ?: JSONObject().put("ok", false).put("err", "empty answer"))
             "eq" -> m.optJSONObject("eq")?.let { EqState.fromJson(it) }?.let { app.eq.set(it, fromRemote = true) }
+            "artist_bans_req" -> if (m.optInt("v") == 1) sendArtistBans(to = from)
+            "artist_bans" -> if (m.optInt("v") == 1) {
+                val records = runCatching { ArtistBans.read(m.getJSONArray("records")) }.getOrNull() ?: return
+                app.engine.run { _ ->
+                    runCatching { app.wave.mergeArtistBans(records) }.onSuccess { changed ->
+                        changed.filter { it.blocked }.forEach { app.engine.removeArtist(it.id) }
+                    }
+                }
+            }
             "xfer" -> thread { takeOver(m) }
             "pull" -> app.engine.run { _ -> handOver(from) }
         }

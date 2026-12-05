@@ -420,6 +420,15 @@ export interface Download {
   at: number;
 }
 
+export interface DownloadJob {
+  id: number;
+  track: Track;
+  directory: string;
+  status: 'queued' | 'downloading' | 'paused' | 'failed' | 'removing';
+  progress: { completed: number; total: number; bytes: number };
+  error: string | null;
+}
+
 export const api = {
   authStatus: () => invoke<AuthStatus>('auth_status'),
   authVerify: () => invoke<AuthStatus>('auth_verify'),
@@ -433,7 +442,7 @@ export const api = {
   likesIds: () => invoke<number[]>('likes_ids'),
   autopauseGet: () => invoke<{ call: boolean; game: boolean }>('autopause_get'),
   autopauseSet: (value: { call: boolean; game: boolean }) => invoke<void>('autopause_set', { value }),
-  downloadMany: (tracks: Track[]) => invoke<void>('download_many', { tracks }),
+  downloadMany: (tracks: Track[]) => invoke<number>('download_many', { tracks }),
   downloadManyCancel: () => invoke<void>('download_many_cancel'),
   backupExport: () => invoke<string | null>('backup_export'),
   backupImport: () => invoke<{ likes: number; plays: number; tracks: number } | null>('backup_import'),
@@ -454,7 +463,10 @@ export const api = {
   likesPendingFlush: () => invoke<number>('likes_pending_flush'),
   captchaWaiting: () => invoke<boolean>('captcha_waiting'),
   downloads: () => invoke<Download[]>('downloads_list'),
-  download: (track: Track) => invoke<Download>('download_track', { track }),
+  download: (track: Track) => invoke<number>('download_track', { track }),
+  downloadsQueue: () => invoke<DownloadJob[]>('downloads_queue'),
+  downloadQueueAction: (trackId: number | null, operation: 'pause' | 'resume' | 'remove') =>
+    invoke<void>('download_queue_action', { trackId, operation }),
   downloadRemove: (trackId: number) => invoke<void>('download_remove', { trackId }),
   homeSections: (force: boolean) => invoke<HomeSection[]>('home_sections', { force }),
   categoryTracks: (key: string, queries: string[]) => invoke<Track[]>('category_tracks', { key, queries }),

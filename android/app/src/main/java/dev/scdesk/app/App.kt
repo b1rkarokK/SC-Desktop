@@ -69,6 +69,11 @@ class App : Application() {
         eq = EqController(store)
         // the equalizer set here goes to the computer; what the computer set is not sent back
         eq.onChanged = { s, fromRemote -> if (!fromRemote) link.sendEq(s) }
+        wave.onArtistBansChanged = { records ->
+            // The local Wave button advances its current song separately; purge its other songs here.
+            records.filter { it.blocked }.forEach { engine.removeArtist(it.id, includeCurrent = false) }
+            link.sendArtistBans(records)
+        }
         engine.onQueueReplaced = { byWave -> wave.active = byWave }
         engine.onError = { msg -> android.os.Handler(mainLooper).post { android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show() } }
         engine.onStarted = { t ->

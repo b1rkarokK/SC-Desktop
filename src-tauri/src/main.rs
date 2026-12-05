@@ -13,6 +13,10 @@ mod db;
 mod dedupe;
 mod discord;
 mod downloads;
+mod download_parts;
+mod download_jobs;
+mod download_queue;
+mod artist_bans;
 mod error;
 mod fingerprint;
 mod geniusweb;
@@ -149,6 +153,7 @@ fn main() {
             autostart::sync(&handle);
             commands::start_likes_watch(&handle);
             downloads::start_offline_likes(&handle);
+            download_queue::start(&handle);
             commands::vpn_resume(&handle);
             {
                 // «Мои файлы»: whatever was put into the folder by hand goes away
@@ -259,6 +264,8 @@ fn main() {
             commands::likes_pending_flush,
             commands::follows_pending,
             commands::downloads_list,
+            commands::downloads_queue,
+            commands::download_queue_action,
             commands::download_track,
             commands::download_many,
             commands::download_many_cancel,

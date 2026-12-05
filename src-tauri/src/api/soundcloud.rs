@@ -628,6 +628,69 @@ impl SoundCloud {
         Err(last)
     }
 
+    /// Offline downloads checkpoint whole HLS segments. Signed URLs stay in memory and are
+    /// resolved again on resume; a changed format/playlist invalidates the saved prefix.
+    pub async fn download_audio_parts(&self, track: &ScTrack, directory: &std::path::Path,
+        progress: &tokio::sync::watch::Sender<crate::download_parts::Progress>) -> AppResult<Vec<u8>> {
+        use crate::download_parts::Parts;
+        use sha2::{Digest, Sha256};
+        if track.policy.as_deref() == Some("BLOCK") {
+            return Err(AppError::UnsupportedStream("закрыт в вашей стране".into()));
+        }
+        let candidates: Vec<_> = ranked_transcodings(track)?.into_iter().filter(|t| !t.snipped).collect();
+        if candidates.is_empty() { return Err(AppError::UnsupportedStream("доступен только отрывок или защищённый поток".into())); }
+        for (index, tc) in candidates.iter().enumerate() {
+            let mut url = self.api_href(&tc.url)?;
+            if let Some(auth) = &track.track_authorization { url.query_pairs_mut().append_pair("track_authorization", auth); }
+            let resolved: ResolvedStream = match self.get(url).await {
+                Err(AppError::NotFound) if index + 1 < candidates.len() => continue,
+                other => other?,
+            };
+            let mut urls = Vec::new();
+            let mut fragmented = false;
+            match tc.format.protocol.as_str() {
+                "progressive" => urls.push(Url::parse(&resolved.url)?),
+                "hls" => {
+                    let mut base = Url::parse(&resolved.url)?;
+                    let mut text = self.http.get_text(base.as_str(), Profile::Media, None).await?;
+                    if text.contains("#EXT-X-STREAM-INF") {
+                        let variant = text.lines().map(str::trim).find(|s| !s.is_empty() && !s.starts_with('#'))
+                            .ok_or_else(|| AppError::Parse("empty HLS master playlist".into()))?;
+                        base = base.join(variant)?;
+                        text = self.http.get_text(base.as_str(), Profile::Media, None).await?;
+                    }
+                    let playlist = parse_media_playlist(&base, &text)?;
+                    fragmented = playlist.init.is_some();
+                    urls.extend(playlist.init); urls.extend(playlist.segments);
+                }
+                _ => continue,
+            }
+            let mut hash = Sha256::new();
+            hash.update(tc.format.protocol.as_bytes()); hash.update(tc.format.mime_type.as_bytes());
+            hash.update(Url::parse(&tc.url)?.path().as_bytes());
+            for url in &urls { hash.update([0]); hash.update(url.path().as_bytes()); }
+            let mut parts = Parts::open(directory, track.id, hex::encode(hash.finalize()), urls.len())?;
+            progress.send_replace(parts.progress.clone());
+            let mut missing = false;
+            for url in urls.iter().skip(parts.progress.completed) {
+                let deadline = std::time::Duration::from_secs(if tc.format.protocol == "progressive" { 180 } else { 60 });
+                let bytes = match tokio::time::timeout(deadline, self.http.get_bytes(url.as_str(), Profile::Media, None)).await
+                    .map_err(|_| AppError::Network("Истекло время загрузки аудио".into()))? {
+                    Err(AppError::NotFound) if index + 1 < candidates.len() => { missing = true; break; }
+                    other => other?,
+                };
+                parts.append(&bytes)?;
+                progress.send_replace(parts.progress.clone());
+            }
+            if missing { continue; }
+            let data = parts.read_complete()?;
+            return if fragmented {
+                Ok(crate::api::fmp4::to_adts(&data).unwrap_or(data))
+            } else { Ok(data) };
+        }
+        Err(AppError::NotFound)
+    }
+
     /// The first `segments` segments of the track's HLS stream: about half a minute of sound for a few hundred
     /// KB, enough to hear what the track is like (wave_ear.rs). An error when the track has no HLS stream.
     pub async fn download_clip(&self, track: &ScTrack, segments: usize) -> AppResult<Vec<u8>> {

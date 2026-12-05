@@ -149,6 +149,8 @@ impl Devices {
                 for_state.on_player_state(&v);
             }
         });
+        let for_bans = me.clone();
+        app.listen("wave:bans-changed", move |_| for_bans.tell_artist_bans(None));
         let ticker = me.clone();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -235,9 +237,13 @@ impl Devices {
         client.send(crypto::seal(&key, &link.chan, v.to_string().as_bytes()), true, Some(id.to_owned()));
     }
 
-    fn say_present(&self) {
+    fn say_present(self: &Arc<Self>) {
         let Some(link) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).link.clone() else { return };
-        self.send_link(json!({ "t": "pres", "dev": link.dev, "name": link.name, "kind": "pc", "ts": now_ms() }));
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let digest = this.app.state::<AppState>().db.artist_bans_snapshot().await.ok().map(|r| crate::artist_bans::digest(&r));
+            this.send_link(json!({ "t": "pres", "dev": link.dev, "name": link.name, "kind": "pc", "ts": now_ms(), "artist_bans": digest }));
+        });
     }
 
     fn changed(&self) {
@@ -277,6 +283,9 @@ impl Devices {
                     self.tell_state(false);
                 }
                 self.changed();
+                if let Some(digest) = v["artist_bans"].as_str().filter(|s| s.len() == 64) {
+                    self.compare_artist_bans(from.clone(), digest.to_owned());
+                }
             }
             "st" => {
                 {
@@ -291,6 +300,8 @@ impl Devices {
             "cmd" => self.run_command(&v),
             // the equalizer is the same on the devices: what one sets, the others take (10 bands, ±12 dB)
             "eq" => self.take_eq(&v["eq"]),
+            "artist_bans_req" if v["v"].as_u64() == Some(1) => self.tell_artist_bans(Some(from.clone())),
+            "artist_bans" if v["v"].as_u64() == Some(1) => self.take_artist_bans(&v["records"]),
             "vpnreq" => {
                 let name = self.inner.lock().unwrap_or_else(|e| e.into_inner()).peers.get(&from).map(|p| p.name.clone()).unwrap_or_else(|| "Телефон".into());
                 self.inner.lock().unwrap_or_else(|e| e.into_inner()).vpn_ask = Some((from.clone(), name.clone()));
@@ -331,6 +342,60 @@ impl Devices {
             }
             _ => {}
         }
+    }
+
+    fn send_artist_bans(&self, records: &[crate::artist_bans::Record], to: Option<&str>) {
+        let Some(link) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).link.clone() else { return };
+        for chunk in records.chunks(crate::artist_bans::CHUNK) {
+            let mut packet = json!({"t":"artist_bans","v":1,"dev":link.dev,"records":chunk});
+            if let Some(to) = to { packet["to"] = json!(to); }
+            self.send_link(packet);
+        }
+    }
+
+    fn tell_artist_bans(self: &Arc<Self>, to: Option<String>) {
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(records) = this.app.state::<AppState>().db.artist_bans_snapshot().await {
+                this.send_artist_bans(&records, to.as_deref());
+            }
+        });
+    }
+
+    fn compare_artist_bans(self: &Arc<Self>, from: String, digest: String) {
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(records) = this.app.state::<AppState>().db.artist_bans_snapshot().await else { return };
+            if crate::artist_bans::digest(&records) != digest {
+                this.send_artist_bans(&records, Some(&from));
+                let Some(link) = this.inner.lock().unwrap_or_else(|e| e.into_inner()).link.clone() else { return };
+                this.send_link(json!({"t":"artist_bans_req","v":1,"dev":link.dev,"to":from}));
+            }
+        });
+    }
+
+    fn take_artist_bans(self: &Arc<Self>, value: &Value) {
+        let Ok(records) = serde_json::from_value::<Vec<crate::artist_bans::Record>>(value.clone()) else { return };
+        if records.len() > crate::artist_bans::CHUNK { return; }
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = this.app.state::<AppState>();
+            match state.db.artist_bans_merge(records).await {
+                Ok(changed) if !changed.is_empty() => {
+                    let player = this.app.state::<Arc<Player>>();
+                    let current = player.current().map(|t| t.user_id);
+                    let mut skip = false;
+                    for record in changed.iter().filter(|r| r.blocked) {
+                        player.purge_artist(record.id);
+                        skip |= current == Some(record.id);
+                    }
+                    if skip { player.next(); }
+                    let _ = this.app.emit("wave:bans-updated", ());
+                }
+                Err(e) => tracing::warn!(kind = e.kind(), "artist preferences sync rejected"),
+                _ => (),
+            }
+        });
     }
 
     /// What the phone may ask for. Every answer is small JSON; a track is {id, title, artist, dur, art}.

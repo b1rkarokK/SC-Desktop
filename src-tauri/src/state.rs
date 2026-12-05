@@ -23,6 +23,7 @@ pub struct AppState {
     pub wave_ai: Arc<crate::wave_ai::WaveAi>,
     pub lyrics: LyricsState,
     pub likes_syncing: AtomicBool,
+    pub downloads: crate::download_queue::Manager,
     /// «Категории» tile covers are being fetched
     pub covers_busy: AtomicBool,
     http: RwLock<Arc<HttpClient>>,
@@ -83,6 +84,7 @@ impl AppState {
             wave_ai: Arc::new(crate::wave_ai::WaveAi::new(data_dir.join("wave-models"))),
             lyrics: LyricsState::default(),
             likes_syncing: AtomicBool::new(false),
+            downloads: crate::download_queue::Manager::new(),
             covers_busy: AtomicBool::new(false),
             http: RwLock::new(Arc::new(http)),
             creds: RwLock::new(creds),

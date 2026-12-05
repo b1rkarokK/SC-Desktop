@@ -226,6 +226,12 @@ class Engine(private val ctx: Context) {
     /** Takes a track out of the queue (not the one that plays). */
     fun removeId(id: Long) = run { c -> for (i in c.mediaItemCount - 1 downTo 0) if (c.getMediaItemAt(i).mediaId == id.toString() && i != c.currentMediaItemIndex) c.removeMediaItem(i) }
 
+    fun removeArtist(id: Long, includeCurrent: Boolean = true) = run { c ->
+        for (i in c.mediaItemCount - 1 downTo 0) {
+            if ((includeCurrent || i != c.currentMediaItemIndex) && trackOf(c.getMediaItemAt(i))?.artistId == id) c.removeMediaItem(i)
+        }
+    }
+
     fun toggle() = run { if (it.isPlaying || it.playWhenReady) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }
     fun play() = run { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() }
     fun pause() = run { it.pause() }

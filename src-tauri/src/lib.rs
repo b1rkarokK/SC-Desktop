@@ -11,6 +11,12 @@ pub mod wave_preferences;
 pub mod output_limiter;
 pub mod loudness;
 pub mod volume;
+pub mod download_parts;
+pub mod download_jobs;
+pub mod artist_bans;
+#[cfg(test)]
+#[path="db/artist_bans.rs"]
+mod artist_bans_store;
 #[cfg(test)]
 #[path="config.rs"]
 pub mod config;

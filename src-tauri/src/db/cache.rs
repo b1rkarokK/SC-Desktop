@@ -1065,19 +1065,11 @@ impl Db {
     // ---------------------------------------------------------- dislikes
 
     pub async fn dislike_artist(&self, user_id: u64, name: String) -> AppResult<()> {
-        self.run(move |c| {
-            c.execute(
-                "INSERT OR REPLACE INTO disliked_artists (user_id, name, at) VALUES (?1, ?2, ?3)",
-                params![user_id as i64, name, now()],
-            )
-            .map(|_| ())
-        })
-        .await
+        self.run(move |c| super::artist_bans::set(c, user_id, Some(name), true)).await
     }
 
     pub async fn undislike_artist(&self, user_id: u64) -> AppResult<()> {
-        self.run(move |c| c.execute("DELETE FROM disliked_artists WHERE user_id = ?1", [user_id as i64]).map(|_| ()))
-            .await
+        self.run(move |c| super::artist_bans::set(c, user_id, None, false)).await
     }
 
     pub async fn dislike_track(&self, track_id: u64) -> AppResult<()> {
@@ -1097,7 +1089,15 @@ impl Db {
     }
 
     pub async fn clear_dislikes(&self) -> AppResult<()> {
-        self.run(|c| c.execute_batch("DELETE FROM disliked_artists; DELETE FROM disliked_tracks;")).await
+        self.run(super::artist_bans::clear).await
+    }
+
+    pub async fn artist_bans_snapshot(&self) -> AppResult<Vec<crate::artist_bans::Record>> {
+        self.run(super::artist_bans::snapshot).await
+    }
+
+    pub async fn artist_bans_merge(&self, records: Vec<crate::artist_bans::Record>) -> AppResult<Vec<crate::artist_bans::Record>> {
+        self.run(move |c| super::artist_bans::merge(c, &records)).await
     }
 
     pub async fn disliked_artists(&self) -> AppResult<Vec<DislikedArtist>> {

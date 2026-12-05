@@ -48,8 +48,7 @@ export function trackMenu(e: MouseEvent, t: Track, play?: () => void): void {
       label: T('Скачать'),
       icon: I.download,
       action: () => {
-        toast(T('Скачиваю…'));
-        void api.download(t).then((d) => toast(T('Сохранено: {0}', d.path.split(/[\/]/).pop())), fail);
+        void api.download(t).then(n => toast(T(n ? 'Добавлено в скачивания. Управление — Профиль → Скачанные.' : 'Трек уже скачан или находится в очереди.')), fail);
       },
     },
     { label: T('Волна по треку'), icon: I.wave, action: () => void api.waveStartFrom(t.id, null).then((n) => toast(T('Волна: {0} треков', n)), fail) },

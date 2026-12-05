@@ -1,0 +1,7 @@
+{
+  "digest": "e945e555f1b8b1d2ded8e41e39d89e0d10d8f2703ece6bce1457240183894dad",
+  "records": [
+    {"id":42,"revision":7,"device":"pc-a","blocked":true,"name":"Артист 🎵"},
+    {"id":100,"revision":8,"device":"phone-b","blocked":false,"name":"Second"}
+  ]
+}

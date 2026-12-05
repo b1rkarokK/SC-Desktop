@@ -494,58 +494,25 @@ pub async fn downloads_list(state: State<'_, AppState>) -> Cmd<Vec<crate::downlo
 }
 
 #[tauri::command]
-pub async fn download_track(app: AppHandle, state: State<'_, AppState>, track: TrackDto) -> Cmd<crate::downloads::Download> {
-    let d = crate::downloads::download(&app, &state, track).await?;
-    let _ = app.emit("downloads:changed", ());
-    Ok(d)
+pub async fn download_track(app: AppHandle, track: TrackDto) -> Cmd<usize> {
+    crate::download_queue::enqueue(&app, vec![track]).await
 }
 
-#[derive(serde::Serialize, Clone)]
-pub struct DownloadProgress {
-    done: usize,
-    total: usize,
-    failed: usize,
-    title: String,
-    running: bool,
-}
-
-static DOWNLOADING_MANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// A whole list for offline listening, one track after another. Tracks that are already on the
-/// disk are skipped. Progress comes as "downloads:progress"; `download_many_cancel` stops it.
 #[tauri::command]
-pub async fn download_many(app: AppHandle, tracks: Vec<TrackDto>) -> Cmd<()> {
-    use std::sync::atomic::Ordering;
-    if DOWNLOADING_MANY.swap(true, Ordering::SeqCst) {
-        return Err(AppError::Other(crate::lang::pick("Загрузка уже идёт", "A download is already running").into()));
-    }
-    tauri::async_runtime::spawn(async move {
-        let total = tracks.len();
-        let (mut done, mut failed) = (0usize, 0usize);
-        for t in tracks {
-            if !DOWNLOADING_MANY.load(Ordering::SeqCst) {
-                break;
-            }
-            let state = app.state::<AppState>();
-            let title = t.title.clone();
-            let _ = app.emit("downloads:progress", DownloadProgress { done, total, failed, title: title.clone(), running: true });
-            if crate::downloads::file_of(&state, t.id).await.is_none() {
-                match crate::downloads::download(&app, &state, t).await {
-                    Ok(_) => {
-                        let _ = app.emit("downloads:changed", ());
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, track = %title, "download of a list: one track failed");
-                        failed += 1;
-                    }
-                }
-            }
-            done += 1;
-        }
-        DOWNLOADING_MANY.store(false, Ordering::SeqCst);
-        let _ = app.emit("downloads:progress", DownloadProgress { done, total, failed, title: String::new(), running: false });
-    });
-    Ok(())
+pub async fn downloads_queue(state: State<'_, AppState>) -> Cmd<Vec<crate::download_queue::DownloadJob>> {
+    crate::download_queue::list(&state).await
+}
+
+#[tauri::command]
+pub async fn download_queue_action(app: AppHandle, track_id: Option<u64>, operation: String) -> Cmd<()> {
+    crate::download_queue::action(&app, track_id, &operation).await
+}
+
+/// Append to the durable offline queue. Existing files and duplicate jobs are skipped.
+/// Progress comes as "downloads:queue"; the legacy cancel command now pauses the queue.
+#[tauri::command]
+pub async fn download_many(app: AppHandle, tracks: Vec<TrackDto>) -> Cmd<usize> {
+    crate::download_queue::enqueue(&app, tracks).await
 }
 
 #[derive(Serialize)]
@@ -803,8 +770,8 @@ pub fn preview_stop(player: State<'_, Arc<Player>>) {
 }
 
 #[tauri::command]
-pub fn download_many_cancel() {
-    DOWNLOADING_MANY.store(false, std::sync::atomic::Ordering::SeqCst);
+pub async fn download_many_cancel(app: AppHandle) -> Cmd<()> {
+    crate::download_queue::action(&app, None, "pause").await
 }
 
 #[tauri::command]
@@ -1708,12 +1675,14 @@ pub async fn disliked_ids(state: State<'_, AppState>) -> Cmd<Vec<u64>> {
 
 #[tauri::command]
 pub async fn wave_dislike_artist(
+    app: AppHandle,
     state: State<'_, AppState>,
     player: State<'_, Arc<Player>>,
     user_id: u64,
     name: String,
 ) -> Cmd<()> {
     state.db.dislike_artist(user_id, name).await?;
+    let _ = app.emit("wave:bans-changed", ());
     player.purge_artist(user_id);
     if player.current().is_some_and(|t| t.user_id == user_id) {
         player.next();
@@ -1727,13 +1696,17 @@ pub async fn wave_disliked_artists(state: State<'_, AppState>) -> Cmd<Vec<Dislik
 }
 
 #[tauri::command]
-pub async fn wave_undislike_artist(state: State<'_, AppState>, user_id: u64) -> Cmd<()> {
-    state.db.undislike_artist(user_id).await
+pub async fn wave_undislike_artist(app: AppHandle, state: State<'_, AppState>, user_id: u64) -> Cmd<()> {
+    state.db.undislike_artist(user_id).await?;
+    let _ = app.emit("wave:bans-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn wave_clear_dislikes(state: State<'_, AppState>) -> Cmd<()> {
-    state.db.clear_dislikes().await
+pub async fn wave_clear_dislikes(app: AppHandle, state: State<'_, AppState>) -> Cmd<()> {
+    state.db.clear_dislikes().await?;
+    let _ = app.emit("wave:bans-changed", ());
+    Ok(())
 }
 
 // ---------------------------------------------------------------- lyrics

@@ -8,6 +8,7 @@ import { btn, emptyState, sectionTitle, staticTrackList, viewHead, type View } f
 import { prefs, updatePrefs } from '../prefs';
 import { T } from '../i18n';
 import { tr } from '../i18n';
+import { listen } from '@tauri-apps/api/event';
 
 const MOODS: [Mood, string][] = [
   ['normal', T('Как обычно')],
@@ -46,6 +47,7 @@ export class WaveView implements View {
   private bansNote = h('div', { class: 'disliked-list' });
   private info: WaveInfo | null = null;
   private lastTrack: number | null = null;
+  private bansTimer: number | null = null;
   private noLikedBtn = h('button', { type: 'button', class: 'toggle', role: 'switch', 'aria-label': T('Без лайкнутых') }, h('span', { class: 'toggle-knob' }));
   private noLikedRow = h(
     'div',
@@ -135,12 +137,17 @@ export class WaveView implements View {
         sectionTitle(T('Далее в волне')),
         this.next,
         sectionTitle(T('Исключённые артисты'), reset),
+        h('p', { class: 'muted small', text: T('Запреты артистов и их отмена передаются связанным устройствам при подключении.') }),
         this.bans,
         sectionTitle(T('Не рекомендовать (треки)')),
         this.bansNote,
       ),
     );
     store.on('player', () => this.onPlayer());
+    void listen('wave:bans-updated', () => {
+      if (this.bansTimer !== null) window.clearTimeout(this.bansTimer);
+      this.bansTimer = window.setTimeout(() => { this.bansTimer = null; if (this.el.isConnected) void this.refresh(); }, 150);
+    });
   }
 
   show(): void {

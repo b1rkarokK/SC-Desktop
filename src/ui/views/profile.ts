@@ -15,6 +15,8 @@ import { uploadTrack } from '../upload_dialog';
 import { btn, emptyState, viewHead, type View } from './common';
 import { T } from '../i18n';
 import { prefs, updatePrefs } from '../prefs';
+import { DownloadQueuePanel } from '../download_queue';
+import type { DownloadJob } from '../api';
 
 function row(t: Track, note: string | null, ...actions: HTMLElement[]): HTMLElement {
   return line(t.artwork_url, t.title, t.artist, note, ...actions);
@@ -45,6 +47,7 @@ export class ProfileView implements View {
   private tabs: SegTabs<ProfileTab>;
   private body = h('div', { class: 'view-scroll pad' });
   private action = h('div', { class: 'row-actions' });
+  private downloadQueue = new DownloadQueuePanel();
 
   constructor() {
     this.tabs = new SegTabs<ProfileTab>(
@@ -67,6 +70,7 @@ export class ProfileView implements View {
     void listen('friends:changed', refresh);
     void listen('bridge:captcha', refresh);
     void listen('downloads:changed', refresh);
+    void listen<DownloadJob[]>('downloads:queue', e => this.downloadQueue.update(e.payload));
   }
 
   show(tab?: ProfileTab): void {
@@ -336,7 +340,7 @@ export class ProfileView implements View {
     let list;
     let dir = '';
     try {
-      [list, dir] = await Promise.all([api.downloads(), api.downloadsDir()]);
+      [list, dir] = await Promise.all([api.downloads(), api.downloadsDir(), this.downloadQueue.load()]);
     } catch (e) {
       toast(errorMessage(e), 'error');
       return;
@@ -376,13 +380,14 @@ export class ProfileView implements View {
       h('span', { class: 'muted small', text: T('Лайкнутые треки сохраняются в эту папку: играющий сразу, без лишнего трафика, остальные по одному в фоне.') }),
     );
     if (!list.length) {
-      this.body.replaceChildren(folderLine, likesLine, emptyState(T('Скачанных треков пока нет. Нажмите правой кнопкой на трек и выберите «Скачать». Скачанные треки играют без интернета.')));
+      this.body.replaceChildren(folderLine, likesLine, this.downloadQueue.el, emptyState(T('Скачанных треков пока нет. Нажмите правой кнопкой на трек и выберите «Скачать». Скачанные треки играют без интернета.')));
       return;
     }
     const tracks = list.map((d) => d.track);
     this.body.replaceChildren(
       folderLine,
       likesLine,
+      this.downloadQueue.el,
       ...list.map((d, i) => {
         const show = iconButton(I.folder, T('Показать в папке'));
         show.addEventListener('click', (e) => {

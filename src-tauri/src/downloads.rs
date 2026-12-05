@@ -32,6 +32,7 @@ async fn save_list(state: &AppState, list: &[Download]) -> AppResult<()> {
 
 /// Downloaded files that still exist (the user may have deleted some by hand).
 pub async fn existing(state: &AppState) -> AppResult<Vec<Download>> {
+    let _guard = state.downloads.files.lock().await;
     let all = list(state).await?;
     let kept: Vec<Download> = all.iter().filter(|d| Path::new(&d.path).is_file()).cloned().collect();
     if kept.len() != all.len() {
@@ -104,7 +105,11 @@ fn file_name(t: &TrackDto, ext: &str) -> String {
 }
 
 fn extension(data: &[u8]) -> &'static str {
-    if data.len() > 8 && &data[4..8] == b"ftyp" {
+    if data.starts_with(b"OggS") {
+        "ogg"
+    } else if data.len() > 1 && data[0] == 0xff && data[1] & 0xf6 == 0xf0 {
+        "aac"
+    } else if data.len() > 8 && &data[4..8] == b"ftyp" {
         "m4a"
     } else {
         "mp3"
@@ -128,21 +133,68 @@ pub async fn download(app: &AppHandle, state: &AppState, track: TrackDto) -> App
 /// Writes audio already in hand to the folder and adds it to the list.
 async fn store(app: &AppHandle, state: &AppState, track: TrackDto, data: &[u8]) -> AppResult<Download> {
     let dir = folder(app).await?;
-    tokio::fs::create_dir_all(&dir).await.map_err(|e| AppError::Other(format!("папка {}: {e}", dir.display())))?;
-    let path = dir.join(file_name(&track, extension(&data)));
-    tokio::fs::write(&path, data).await.map_err(|e| AppError::Other(format!("не удалось сохранить файл: {e}")))?;
-    tracing::info!(track = track.id, bytes = data.len(), "track downloaded");
+    store_at(app, state, track, data, &dir).await
+}
 
+pub(crate) async fn store_at(_app: &AppHandle, state: &AppState, track: TrackDto, data: &[u8], dir: &Path) -> AppResult<Download> {
+    use tokio::io::AsyncWriteExt;
+    let _guard = state.downloads.files.lock().await;
+    if data.is_empty() { return Err(AppError::Other("Получен пустой аудиофайл".into())); }
+    let mut all = list(state).await?;
+    if let Some(item) = all.iter().find(|d| d.track.id == track.id && Path::new(&d.path).is_file()) { return Ok(item.clone()); }
+    if let Some(item) = crate::download_parts::recover_completed::<Download>(dir, track.id)?.filter(|d| d.track.id == track.id) {
+        all.retain(|d| d.track.id != item.track.id);
+        all.insert(0, item.clone());
+        save_list(state, &all).await?;
+        let _ = crate::download_parts::forget_completed(dir, item.track.id);
+        return Ok(item);
+    }
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| AppError::Other(format!("папка {}: {e}", dir.display())))?;
+    let ext = extension(data);
+    let base = file_name(&track, ext);
+    let name = base.strip_suffix(&format!(".{ext}")).unwrap_or(&base);
+    let mut path = dir.join(format!("{name} [{}].{ext}", track.id));
+    let mut suffix = 1usize;
+    while path.exists() {
+        path = dir.join(format!("{name} [{}] ({suffix}).{ext}", track.id));
+        suffix += 1;
+    }
+    let parts_dir = dir.join(".scdesk-parts");
+    tokio::fs::create_dir_all(&parts_dir).await?;
+    let temporary = parts_dir.join(format!("{}.finished.tmp", track.id));
+    let mut file = tokio::fs::File::create(&temporary).await?;
+    file.write_all(data).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
     let item = Download {
         track,
         path: path.to_string_lossy().into_owned(),
         at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
     };
-    let mut all = list(state).await?;
+    crate::download_parts::journal_completed(dir, item.track.id, &path, data, &item)?;
+    tokio::fs::rename(&temporary, &path).await.map_err(|e| AppError::Other(format!("не удалось сохранить файл: {e}")))?;
+    tracing::info!(track = item.track.id, bytes = data.len(), "track downloaded");
     all.retain(|d| d.track.id != item.track.id);
     all.insert(0, item.clone());
-    save_list(state, &all).await?;
+    if let Err(e) = save_list(state, &all).await {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(e);
+    }
+    let _ = crate::download_parts::forget_completed(dir, item.track.id);
     Ok(item)
+}
+
+pub(crate) async fn recover_completed(state: &AppState, dir: &Path, id: u64) -> AppResult<bool> {
+    let _guard = state.downloads.files.lock().await;
+    let Some(item) = crate::download_parts::recover_completed::<Download>(dir, id)? else { return Ok(false) };
+    if item.track.id != id { return Ok(false); }
+    let mut all = list(state).await?;
+    all.retain(|d| d.track.id != id);
+    all.insert(0, item);
+    save_list(state, &all).await?;
+    let _ = crate::download_parts::forget_completed(dir, id);
+    Ok(true)
 }
 
 /// «Лайки без интернета» is on (Settings → Скачанные треки).
@@ -157,6 +209,9 @@ pub async fn keep_if_liked(app: &AppHandle, track: &TrackDto, data: &[u8]) {
         return;
     }
     if !state.db.likes_ids().await.is_ok_and(|ids| ids.contains(&track.id)) {
+        return;
+    }
+    if crate::download_queue::list(&state).await.is_ok_and(|jobs| jobs.iter().any(|j| j.id == track.id && matches!(j.status, crate::download_jobs::Status::Paused | crate::download_jobs::Status::Removing))) {
         return;
     }
     match store(app, &state, track.clone(), data).await {
@@ -199,10 +254,18 @@ async fn fill_one(app: &AppHandle) -> AppResult<bool> {
     if !offline_likes_on(&state) || state.db.streams_last_24h().await? >= SHARE {
         return Ok(false);
     }
+    let jobs = crate::download_queue::list(&state).await?;
+    if jobs.iter().any(|j| matches!(j.status, crate::download_jobs::Status::Queued | crate::download_jobs::Status::Downloading)) {
+        return Ok(false);
+    }
     let have: std::collections::HashSet<u64> = list(&state).await?.into_iter().filter(|d| Path::new(&d.path).is_file()).map(|d| d.track.id).collect();
     let liked = state.db.liked_full(5_000).await?;
     let failed = SKIP.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let Some(next) = liked.iter().find(|t| !have.contains(&t.id) && !failed.contains(&t.id) && t.is_fully_playable()) else { return Ok(false) };
+    let Some(next) = liked.iter().find(|t| !have.contains(&t.id) && !failed.contains(&t.id) && !jobs.iter().any(|j| j.id == t.id) && t.is_fully_playable()) else { return Ok(false) };
+    if recover_completed(&state, &folder(app).await?, next.id).await? {
+        let _ = tauri::Emitter::emit(app, "downloads:changed", ());
+        return Ok(true);
+    }
     match download(app, &state, TrackDto::from(next)).await {
         Ok(_) => {
             let _ = tauri::Emitter::emit(app, "downloads:changed", ());
@@ -220,9 +283,12 @@ async fn fill_one(app: &AppHandle) -> AppResult<bool> {
 
 /// Removes from the list and deletes the file (it is ours: we wrote it).
 pub async fn remove(state: &AppState, track_id: u64) -> AppResult<()> {
+    let _guard = state.downloads.files.lock().await;
     let mut all = list(state).await?;
     if let Some(d) = all.iter().find(|d| d.track.id == track_id) {
-        let _ = tokio::fs::remove_file(&d.path).await;
+        match tokio::fs::remove_file(&d.path).await {
+            Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.into()),
+        }
     }
     all.retain(|d| d.track.id != track_id);
     save_list(state, &all).await

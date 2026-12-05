@@ -58,6 +58,8 @@ class Wave(private val app: App) {
     private val noHeardS = androidx.compose.runtime.mutableStateOf(false)
     val bannedArtists = androidx.compose.runtime.mutableStateMapOf<Long, String>()
     val dislikedList = androidx.compose.runtime.mutableStateListOf<Track>()
+    private val artistBans: ArtistBans
+    var onArtistBansChanged: ((List<ArtistBan>) -> Unit)? = null
 
     var novelty: Int get() = nov.intValue; set(v) { nov.intValue = v; save() }
     var language: Int get() = lang.intValue; set(v) { lang.intValue = v; save() }
@@ -65,17 +67,22 @@ class Wave(private val app: App) {
     var noHeard: Boolean get() = noHeardS.value; set(v) { noHeardS.value = v; save() }
 
     init {
+        var savedArtistBans: org.json.JSONObject? = null
         try {
             val j = org.json.JSONObject(app.store.waveJson.ifEmpty { "{}" })
+            savedArtistBans = j.optJSONObject("artistBanSync")
             nov.intValue = j.optInt("novelty"); lang.intValue = j.optInt("language"); noLikedS.value = j.optBoolean("noLiked", true); noHeardS.value = j.optBoolean("noHeard")
             j.optJSONArray("bans")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { bannedArtists[it.getLong("id")] = it.optString("n") } }
             j.optJSONArray("dis")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { dislikedList.add(Track(it.getLong("i"), it.optString("t"), it.optString("a"), 0, null)) } }
         } catch (e: Exception) { /* the defaults */ }
+        artistBans = ArtistBans(app.store.deviceId, savedArtistBans, bannedArtists.toMap())
+        refreshArtists()
     }
 
     private fun save() {
         val j = org.json.JSONObject().put("novelty", nov.intValue).put("language", lang.intValue).put("noLiked", noLikedS.value).put("noHeard", noHeardS.value)
         j.put("bans", org.json.JSONArray().also { a -> bannedArtists.forEach { (id, n) -> a.put(org.json.JSONObject().put("id", id).put("n", n)) } })
+        j.put("artistBanSync", artistBans.json())
         j.put("dis", org.json.JSONArray().also { a -> dislikedList.takeLast(300).forEach { a.put(org.json.JSONObject().put("i", it.id).put("t", it.title).put("a", it.artist)) } })
         app.store.waveJson = j.toString()
     }
@@ -83,9 +90,34 @@ class Wave(private val app: App) {
     /** the track does not come back into the wave */
     fun dislike(t: Track) { if (dislikedList.none { it.id == t.id }) dislikedList.add(t); save() }
     fun undislike(id: Long) { dislikedList.removeAll { it.id == id }; save() }
-    fun banArtist(t: Track) { if (t.artistId != 0L) { bannedArtists[t.artistId] = t.artist; save() } }
-    fun unbanArtist(id: Long) { bannedArtists.remove(id); save() }
-    fun resetBans() { bannedArtists.clear(); dislikedList.clear(); save() }
+    fun banArtist(t: Track) {
+        if (t.artistId <= 0L) return
+        val record = artistBans.set(t.artistId, t.artist, true)
+        refreshArtists(); save(); onArtistBansChanged?.invoke(listOf(record))
+    }
+    fun unbanArtist(id: Long) {
+        val record = artistBans.set(id, null, false)
+        refreshArtists(); save(); onArtistBansChanged?.invoke(listOf(record))
+    }
+    fun resetBans() {
+        val records = artistBans.clear()
+        refreshArtists(); dislikedList.clear(); save(); onArtistBansChanged?.invoke(records)
+    }
+    private fun refreshArtists() {
+        val records = artistBans.snapshot().filter { it.blocked }
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            bannedArtists.clear()
+            records.forEach { bannedArtists[it.id] = it.name }
+        }
+    }
+    fun artistBansSnapshot(): List<ArtistBan> = artistBans.snapshot()
+    fun artistBansDigest(): String = artistBans.digest()
+    /** Main thread. Incoming preferences are persisted without echoing them to the relay. */
+    fun mergeArtistBans(records: List<ArtistBan>): List<ArtistBan> {
+        val changed = artistBans.merge(records)
+        if (changed.isNotEmpty()) { refreshArtists(); save() }
+        return changed
+    }
 
     private fun ensureLikes() {
         if (likes.isNotEmpty()) return
@@ -151,9 +183,10 @@ class Wave(private val app: App) {
         val knownArtists = liked.map { it.artistId }.filter { it != 0L }.toHashSet()
         val dislikedIds = dislikedList.map { it.id }.toHashSet()
         val dislikedSongs = dislikedList.mapNotNull(::songKey).toHashSet()
+        val blockedArtists = artistBans.snapshot().filter { it.blocked }.map { it.id }.toHashSet()
         fun cyr(t: Track) = (t.title + t.artist).any { it in 'Ѐ'..'ӿ' }
         val pool = hits.values.filter { (t, _) ->
-            (!noLiked || t.id !in likedIds) && t.id !in played && t.id !in heard && t.id !in dislikedIds && t.artistId !in bannedArtists.keys && t.durationMs in 30_000..15 * 60_000 &&
+            (!noLiked || t.id !in likedIds) && t.id !in played && t.id !in heard && t.id !in dislikedIds && t.artistId !in blockedArtists && t.durationMs in 30_000..15 * 60_000 &&
                 (language == 0 || (language == 1) == cyr(t)) &&
                 (novelty == 0 || (novelty == 1) == (t.artistId !in knownArtists))
         }
@@ -176,6 +209,8 @@ class Wave(private val app: App) {
                 if (song != null) recentSongs += song
             }
         }
+        val latestBans = artistBans.snapshot().filter { it.blocked }.map { it.id }.toHashSet()
+        chosen.removeAll { it.artistId in latestBans }
         spread(chosen)
         for (t in chosen) {
             played += t.id

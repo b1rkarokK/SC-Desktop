@@ -234,17 +234,13 @@ export class PlaylistPageView implements View {
         ext.addEventListener('click', () => p.permalink_url && void api.openExternal(p.permalink_url));
         // the whole list for offline listening
         const saveBtn = btn(T('Скачать всё'), I.download);
-        let saving = false;
-        saveBtn.addEventListener('click', () => {
-          if (saving) return void api.downloadManyCancel();
-          api.downloadMany(tracks).catch((e) => toast(errorMessage(e), 'error'));
-        });
-        void listen<{ done: number; total: number; failed: number; running: boolean }>('downloads:progress', (e) => {
-          if (!saveBtn.isConnected) return; // the page is gone
-          const q = e.payload;
-          saving = q.running;
-          saveBtn.lastChild && ((saveBtn.lastChild as HTMLElement).textContent = q.running ? T('Остановить ({0}/{1})', q.done, q.total) : T('Скачать всё'));
-          if (!q.running && q.total) toast(q.failed ? T('Скачано {0} из {1}, не удалось: {2}', q.total - q.failed, q.total, q.failed) : T('Скачано: {0}', q.total));
+        saveBtn.addEventListener('click', async () => {
+          saveBtn.disabled = true;
+          try {
+            const n = await api.downloadMany(tracks);
+            toast(T(n ? 'Добавлено в скачивания. Управление — Профиль → Скачанные.' : 'Все треки уже скачаны или находятся в очереди.'));
+          } catch (e) { toast(errorMessage(e), 'error'); }
+          finally { saveBtn.disabled = false; }
         });
         // like every song of the list at once: the heart marks come first, SoundCloud gets them in the background
         const likeAll = btn(T('Лайкнуть всё'), I.heart);
