@@ -270,7 +270,7 @@ internal fun PlayerScreen(app: App, shown: Shown, t: Track, onClose: () -> Unit,
     val activeDownload = activeDownloads[t.id]
     val downloaded = remember(t.id, saveTick, activeDownload == null) { Downloads.localFile(t.id) != null }
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) { if (app.liked.value.isEmpty() && app.store.linked) runCatching { val a = app.link.rpc("liked").getJSONArray("data"); app.liked.value = (0 until a.length()).map { a.getLong(it) }.toSet() } }
+    LaunchedEffect(Unit) { if (app.store.linked) runCatching { val a = app.link.rpc("liked").getJSONArray("data"); app.liked.value = (0 until a.length()).map { a.getLong(it) }.toSet() + app.api.catalogFavorites().map { it.id } } }
     val isLiked = t.id in liked
     val room by app.rooms.state.collectAsState()
     val inRoom = room != null && app.rooms.following.value

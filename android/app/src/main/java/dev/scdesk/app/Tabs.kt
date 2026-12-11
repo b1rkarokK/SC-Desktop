@@ -221,7 +221,7 @@ internal fun LikesTab(app: App, shown: Shown, account: Int, play: (List<Track>, 
             loading = false
         }
     }
-    LaunchedEffect(account) { if (signedIn) more(true) }
+    LaunchedEffect(account) { if(!signedIn) inner=0; more(true) }
     LaunchedEffect(inner, account, plTick) {
         if (!signedIn) return@LaunchedEffect
         try {
@@ -243,11 +243,11 @@ internal fun LikesTab(app: App, shown: Shown, account: Int, play: (List<Track>, 
                 Box(Modifier.size(44.dp).pressable { app.api.forget(); more(true) }, contentAlignment = Alignment.Center) { SIcon("refresh", C.text) }
             }
         }
-        if (!signedIn) {
+        if (!signedIn && tracks.isEmpty() && !loading) {
             GuestPrompt("Здесь будут ваши лайки", "Войдите в SoundCloud, и вся ваша музыка окажется в телефоне.", onLogin)
             return@Column
         }
-        Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { Segments(listOf("Треки", "Плейлисты", "Артисты"), inner) { inner = it } }
+        if(signedIn) Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { Segments(listOf("Треки", "Плейлисты", "Артисты"), inner) { inner = it } }
         if (searching) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(C.panel).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             SIcon("search", C.muted)
             Box(Modifier.padding(start = 10.dp).weight(1f)) {

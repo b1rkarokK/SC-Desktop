@@ -242,6 +242,8 @@ class ScApi(private val store: Store) {
     /** The likes with the day they were made (ms), the newest first: the picks «Забытые лайки» and «Год назад» are made of them. */
     fun likesDated(max: Int = 200): List<Pair<Track, Long>> {
         val out = ArrayList<Pair<Track, Long>>()
+        out.addAll(catalogFavorites().take(max).map { it to 0L })
+        if(store.userId==0L) return out
         var next: String? = null
         while (out.size < max) {
             val u = if (next != null) next.toHttpUrl().newBuilder().apply { if (next!!.toHttpUrl().queryParameter("client_id") == null) addQueryParameter("client_id", store.clientId) }.build()

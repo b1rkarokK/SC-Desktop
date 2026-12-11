@@ -52,6 +52,7 @@ class App : Application() {
         super.onCreate()
         store = Store(this)
         api = ScApi(store).also { it.dir = java.io.File(cacheDir, "api") }
+        liked.value=api.catalogFavorites().map { it.id }.toSet()
         C.mode = store.theme
         C.followSystem = store.followSystem
         C.accentIdx = store.accent
