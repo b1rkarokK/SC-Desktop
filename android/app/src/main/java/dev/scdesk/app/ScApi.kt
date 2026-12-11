@@ -203,6 +203,18 @@ class ScApi(private val store: Store) {
         return j.getLong("id") to j.optString("username")
     }
 
+    /** Validate a proposed browser session before replacing any saved account. */
+    fun loginAccount(token: String, clientId: String): Pair<Long,String> {
+        val u="$base/me".toHttpUrl().newBuilder().addQueryParameter("client_id",clientId).build()
+        val req=Request.Builder().url(u).header("User-Agent",USER_AGENT).header("Authorization","OAuth $token").build()
+        return http.newCall(req).execute().use { r ->
+            if(!r.isSuccessful) throw IOException("SoundCloud ${r.code}")
+            val j=JSONObject(r.body?.string() ?: throw IOException("Пустой ответ SoundCloud"))
+            val id=j.optLong("id"); if(id<=0) throw IOException("SoundCloud не подтвердил аккаунт")
+            id to j.optString("username")
+        }
+    }
+
     companion object {
         /** The public client_id is in the scripts of soundcloud.com; read from there like the computer does. */
         fun discoverClientId(): String {

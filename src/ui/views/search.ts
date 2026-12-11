@@ -25,7 +25,7 @@ export class SearchView implements View {
   private timer = 0;
   private started = false;
   private scroll = 0;
-  private provider = h('select', { class: 'select search-provider', 'aria-label': T('Источник музыки') },
+  private provider = h('select', { class: 'input select search-provider', 'aria-label': T('Источник музыки') },
     h('option', { value: 'all', text: T('Все источники') }),
     h('option', { value: 'soundcloud', text: 'SoundCloud' }), h('option', { value: 'audius', text: 'Audius' }), h('option', { value: 'archive', text: 'Internet Archive' }));
   private seq = 0;

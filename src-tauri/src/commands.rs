@@ -1284,7 +1284,7 @@ pub async fn category_tracks(state: State<'_, AppState>, key: String, queries: V
 }
 
 async fn category_tracks_cached(state: &AppState, key: &str, queries: &[String]) -> AppResult<Vec<TrackDto>> {
-    const TTL: i64 = 24 * 3600;
+    const TTL: i64 = 3 * 3600;
     let cache_key = format!("category2:{key}");
     if let Some((v, at)) = state.db.kv_get::<Vec<TrackDto>>(&cache_key).await? {
         if now() - at < TTL && !v.is_empty() {
@@ -1313,8 +1313,12 @@ pub struct CoverReq {
 /// listens to "categories:covers". Theme tracks get cached on the way, so
 /// opening a theme is instant.
 #[tauri::command]
-pub async fn category_covers(app: AppHandle, state: State<'_, AppState>, tiles: Vec<CoverReq>) -> Cmd<std::collections::HashMap<String, Vec<String>>> {
-    const TTL: i64 = 24 * 3600;
+pub async fn category_covers(app: AppHandle, state: State<'_, AppState>, tiles: Vec<CoverReq>,force:Option<bool>) -> Cmd<std::collections::HashMap<String, Vec<String>>> {
+    const TTL: i64 = 3 * 3600;
+    if force==Some(true) {
+        let day=now().div_euclid(86400);
+        state.db.refresh_categories(day).await?;
+    }
     let mut out = std::collections::HashMap::new();
     let mut stale = Vec::new();
     for t in tiles {
@@ -1369,6 +1373,17 @@ pub async fn category_covers(app: AppHandle, state: State<'_, AppState>, tiles: 
         });
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn chart_history_status(state:State<'_,AppState>)->Cmd<std::collections::HashMap<String,crate::chart_history::Status>> {
+    let rows=state.db.chart_snapshots().await?;
+    let mut out=std::collections::HashMap::new();
+    for (short,region) in [("ru","russia"),("world","world")] {
+        let prefix=format!("yachart:{region}:");
+        let snapshots:Vec<_>=rows.iter().filter_map(|(key,json,at)|Some((key.strip_prefix(&prefix)?.parse::<i64>().ok()?,*at,serde_json::from_str::<Vec<serde_json::Value>>(json).is_ok_and(|v|!v.is_empty())))).collect();
+        for(kind,days)in [("day",1),("week",7),("month",30),("year",365)] {out.insert(format!("{short}:{kind}"),crate::chart_history::status(now(),days,&snapshots));}
+    }Ok(out)
 }
 
 /// Real charts on SoundCloud: "ru:day" | "world:day" | "ru:week" | "ru:month" | "ru:year" | "ru:2021" | "world:2019" …
@@ -2061,25 +2076,7 @@ pub fn sleep_get(player: State<'_, Arc<Player>>) -> crate::player::SleepState {
 
 #[tauri::command]
 pub fn eq_set(app: AppHandle, state: State<'_, AppState>, player: State<'_, Arc<Player>>, eq: EqConfig, persist: bool) -> Cmd<()> {
-    let eq=eq.normalized();
-    player.set_eq(eq.clone());
-    if persist {
-        // a phone linked to this computer takes the same equalizer
-        if let Some(d) = app.try_state::<Arc<crate::devices::Devices>>() {
-            d.tell_eq(&eq);
-        }
-        let device = player.current_device();
-        state.config.update(|c| {
-            c.eq = eq.clone();
-            // what is set while one pair of speakers plays belongs to those speakers
-            if c.eq_per_device {
-                if let Some(d) = device {
-                    c.eq_by_device.insert(d, eq);
-                }
-            }
-        })?;
-    }
-    Ok(())
+    crate::audio_commands::set_equalizer(&app,&state,&player,eq,persist)
 }
 
 #[tauri::command]

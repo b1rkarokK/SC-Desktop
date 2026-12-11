@@ -172,6 +172,13 @@ pub struct Db {
 }
 
 impl Db {
+    pub async fn refresh_categories(&self,day:i64)->AppResult<()> {
+        self.run(move|c|c.execute("UPDATE kv SET fetched_at=0 WHERE key LIKE 'cover3:%' OR key LIKE 'category2:%' OR key=?1 OR key=?2",params![format!("yachart:russia:{day}"),format!("yachart:world:{day}")]).map(|_|())).await
+    }
+    pub async fn chart_snapshots(&self)->AppResult<Vec<(String,String,i64)>> {
+        self.run(|c|{let mut stmt=c.prepare("SELECT key,json,fetched_at FROM kv WHERE key LIKE 'yachart:%'")?;
+            let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)}).await
+    }
     pub async fn catalog_put(&self,tracks:Vec<crate::catalog_core::Track>)->AppResult<()> {
         self.run(move|c|crate::catalog_store::put(c,&tracks,now())).await
     }

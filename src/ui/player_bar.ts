@@ -1,6 +1,6 @@
 // Bottom player bar. Position is polled at 4 Hz only while playing AND the
 // window is visible; in the tray there are zero timers on the JS side.
-import { wheelVolume } from './wheel_volume';
+import { wheelVolume, volumeChanged } from './wheel_volume';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { api, coverUrl, errorMessage, fmtTime, type RepeatMode, type SleepState } from './api';
@@ -86,10 +86,11 @@ export class PlayerBar {
         }
       },
     );
-    this.volume = new Slider(T('Громкость'), (v) => this.applyVolume(v, false), (v) => this.applyVolume(v, true));
+    this.volume = new Slider(T('Громкость'), (v) => {volumeChanged(v);this.applyVolume(v, false);}, (v) => {volumeChanged(v);this.applyVolume(v, true);});
     this.muteBtn.addEventListener('click', () => {
       const v = (store.snapshot?.volume ?? 0) > 0 ? 0 : this.lastVolume || 0.8;
       this.volume.set(v);
+      volumeChanged(v);
       this.applyVolume(v, true);
     });
     // one window above the bar at a time
@@ -185,8 +186,8 @@ export class PlayerBar {
   }
 
   private applyVolume(v: number, persist: boolean): void {
-    // the first notch is silence (the engine does the same), so the icon and the sound agree
-    if (v < 0.02) v = 0;
+    // Keep every positive step: the native scale also mutes at zero only.
+    v = Number.isFinite(v) ? Math.min(1,Math.max(0,v)) : 0;
     if (v > 0) this.lastVolume = v;
     if (store.snapshot) store.snapshot.volume = v;
     this.renderMute(v);
@@ -194,7 +195,7 @@ export class PlayerBar {
   }
 
   private renderMute(v: number): void {
-    setIcon(this.muteBtn, v < 0.02 ? I.mute : v < 0.5 ? I.volLow : I.vol);
+    setIcon(this.muteBtn, v <= 0 ? I.mute : v < 0.5 ? I.volLow : I.vol);
   }
 
   private render(): void {

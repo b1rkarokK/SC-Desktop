@@ -16,6 +16,7 @@ pub mod download_parts;
 pub mod download_jobs;
 pub mod artist_bans;
 pub mod equalizer_config;
+pub mod eq_presets;
 pub mod catalog_core;
 pub mod catalog_store;
 pub mod audio_quality;
@@ -23,6 +24,7 @@ pub mod sound_preset;
 pub mod close_guard;
 pub mod mixer_group;
 pub mod audio_session_group;
+pub mod chart_history;
 #[path="player/decode.rs"]
 pub mod audio_decode;
 pub mod audius_metadata;

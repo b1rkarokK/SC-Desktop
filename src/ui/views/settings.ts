@@ -16,6 +16,7 @@ import { currentLang, setLang, T, type Lang } from '../i18n';
 import qrcode from 'qrcode-generator';
 import { WaveSettingsPanel } from './wave_settings';
 import { SoundSettingsPanel } from './sound_settings';
+import { ReleaseHistoryPanel } from './release_history';
 import { HOTKEY_ACTIONS, hotkeys, recorder, resetCombos, setInGames, setMiniClickSecs } from '../hotkeys';
 
 function toggle(on: boolean, onChange: (v: boolean) => void): HTMLButtonElement {
@@ -79,6 +80,7 @@ export class SettingsView implements View {
   private langBox = h('div');
   private hotkeysBox = h('div');
   private wavePanel = new WaveSettingsPanel();
+  private releasePanel=new ReleaseHistoryPanel();
 
   constructor() {
     // categories: a list on the left, one category's settings on the right (the last one is remembered)
@@ -92,6 +94,7 @@ export class SettingsView implements View {
       ['net', T('Сеть'), [this.netBox]],
       ['apps', T('Интеграции'), [this.phoneBox, this.discordBox]],
       ['system', T('Система и память'), [this.systemBox, this.storageBox]],
+      ['updates',T('История обновлений'),[this.releasePanel.el]],
     ];
     let saved = '';
     try {
@@ -111,6 +114,7 @@ export class SettingsView implements View {
       }
       panes.scrollTop = 0;
       if (id === 'wave') void this.wavePanel.refresh();
+      if (id === 'updates') void this.releasePanel.load();
       try {
         localStorage.setItem('scdesk.settings.cat', id);
       } catch {
@@ -131,21 +135,13 @@ export class SettingsView implements View {
     this.el = h('section', { class: 'view' }, viewHead(T('Настройки')), h('div', { class: 'set-layout' }, nav, panes));
     store.on('auth', () => this.renderAccount());
     void listen('devices:changed', () => void this.renderPhone());
-    void listen<{ name: string; user: string }>('devices:account-offer', async (ev) => {
-      const ok = await confirmDialog(T('Войти на компьютере как «{0}»?', ev.payload.user), T('Телефон «{0}» передаёт на компьютер вход в SoundCloud. Подтверждайте, только если этот код показали вы сами.', ev.payload.name), T('Да, войти'));
-      await api.devicesAccountAnswer(ok).catch((e) => toast(errorMessage(e), 'error'));
+    void listen('devices:pair-finished', () => {
       this.pairing = null;
       void this.renderPhone();
     });
     void listen<{ name: string }>('devices:vpn-request', async (ev) => {
       const ok = await confirmDialog(T('Дать телефону «{0}» серверы подписки?', ev.payload.name), T('Телефон получит список серверов вашей VPN-подписки, чтобы выходить в сеть через них. Подписка при этом не считает ещё одно устройство. Давайте только своему телефону.'), T('Дать'));
       await api.devicesVpnAnswer(ok).catch((e) => toast(errorMessage(e), 'error'));
-    });
-    void listen<{ name: string }>('devices:pair-request', async (ev) => {
-      const ok = await confirmDialog(T('Подключить телефон «{0}»?', ev.payload.name), T('Телефон получит доступ к вашему аккаунту SoundCloud и сможет играть вместе с компьютером. Подключайте только свой телефон.'), T('Подключить'));
-      await api.devicesPairAnswer(ok).catch((e) => toast(errorMessage(e), 'error'));
-      this.pairing = null;
-      void this.renderPhone();
     });
     this.closeMode.value = prefs().closeAction ?? 'ask';
     this.closeMode.addEventListener('change', () => {

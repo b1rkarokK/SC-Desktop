@@ -18,6 +18,8 @@ mod download_jobs;
 mod download_queue;
 mod artist_bans;
 mod equalizer_config;
+mod eq_presets;
+mod release_history;
 mod catalog_core;
 mod catalog_store;
 mod audio_quality;
@@ -25,6 +27,7 @@ mod sound_preset;
 mod audio_commands;
 mod mixer_group;
 mod audio_session_group;
+mod chart_history;
 #[path="player/decode.rs"]
 pub mod audio_decode;
 mod close_guard;
@@ -319,6 +322,7 @@ fn main() {
             commands::mix_page,
             commands::category_tracks,
             commands::category_covers,
+            commands::chart_history_status,
             commands::picks,
             commands::chart_page,
             commands::chart_years,
@@ -488,6 +492,8 @@ fn main() {
             commands::viz_set,
             commands::eq_set,
             audio_commands::sound_preset_set,
+            audio_commands::eq_preset_apply,
+            release_history::release_history,
             audio_commands::player_retry,
             window_lifecycle::main_close_ack,
             commands::eq_comparison_get,

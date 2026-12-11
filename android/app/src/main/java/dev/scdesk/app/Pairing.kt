@@ -42,7 +42,14 @@ class Pairing(private val store: Store, private val code: PairCode, private val 
         ch.start()
         // the computer waits five minutes; so do we, a little less
         Thread {
-            Thread.sleep(240_000)
+            // The QR can be scanned before the PC's relay subscription is up.
+            // Hello is not retained by the relay; retry it until an answer arrives.
+            // The PC deduplicates the request while its confirmation is open.
+            repeat(80) {
+                Thread.sleep(3_000)
+                if(finished) return@Thread
+                hello()
+            }
             if (!finished) finish(Result.failure(IllegalStateException("Компьютер не ответил. Нажмите «Подключить телефон» на компьютере ещё раз.")))
         }.apply { isDaemon = true }.start()
     }

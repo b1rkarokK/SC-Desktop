@@ -66,7 +66,11 @@ try {
  await page.evaluate(async()=>{for(let i=0;i<25;i++){const input=window.view.el.querySelector('input');input.value='query '+i;input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await new Promise(r=>setTimeout(r,15));}await window.save()});
  assert.equal(await page.locator('.search-history-query').count(),20);
  await input.click();
- for(const theme of ['dark','light','oled']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.screenshot({path:path.join(root,'.tools','search-history-'+theme+'.png')});}
+ for(const theme of ['dark','light','oled']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+ const colors=await page.getByLabel('Источник музыки',{exact:true}).evaluate(el=>({bg:getComputedStyle(el).backgroundColor,fg:getComputedStyle(el).color,expectedBg:getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),expectedFg:getComputedStyle(document.documentElement).getPropertyValue('--text').trim()}));
+ assert(await page.getByLabel('Источник музыки',{exact:true}).evaluate(el=>el.classList.contains('input')),'source selector must use the themed input');
+ const expected=await page.evaluate(({bg,fg})=>{const el=document.createElement('span');el.style.background=bg;el.style.color=fg;document.body.append(el);const result=[getComputedStyle(el).backgroundColor,getComputedStyle(el).color];el.remove();return result},{bg:colors.expectedBg,fg:colors.expectedFg});assert.deepEqual([colors.bg,colors.fg],expected);
+ await page.screenshot({path:path.join(root,'.tools','search-history-'+theme+'.png')});}
  await page.setViewportSize({width:600,height:650});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await page.getByLabel('Источник музыки',{exact:true}).selectOption('archive');
  await page.waitForFunction(()=>window.calls.at(-1)?.[2]==='archive');

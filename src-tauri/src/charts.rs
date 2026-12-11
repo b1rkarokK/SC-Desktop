@@ -536,12 +536,13 @@ fn day_key(region: &str, unix: i64) -> String {
 /// Today's Yandex chart, stored once a day (the history behind week / month / year).
 pub async fn snapshot(state: &AppState, region: &str) -> AppResult<Vec<ChartSong>> {
     let key = day_key(region, now());
-    if let Some((songs, _)) = state.db.kv_get::<Vec<ChartSong>>(&key).await? {
-        if !songs.is_empty() {
-            return Ok(songs);
+    let cached=state.db.kv_get::<Vec<ChartSong>>(&key).await?;
+    if let Some((songs, at)) = &cached {
+        if !songs.is_empty() && now()-at<3*3600 {
+            return Ok(songs.clone());
         }
     }
-    let songs = ya_chart(&state.http(), region).await?;
+    let songs = match ya_chart(&state.http(), region).await {Ok(s) if !s.is_empty()=>s,Ok(_)=>return cached.map(|(s,_)|s).ok_or_else(||AppError::Other("Источник вернул пустой чарт".into())),Err(e)=>return cached.map(|(s,_)|s).ok_or(e)};
     state.db.kv_put(&key, &songs).await?;
     Ok(songs)
 }
@@ -555,6 +556,7 @@ async fn period(state: &AppState, region: &str, days: i64) -> AppResult<(Vec<Cha
     let mut have = 0;
     for d in 0..days {
         let Some((songs, _)) = state.db.kv_get::<Vec<ChartSong>>(&day_key(region, today - d * DAY)).await? else { continue };
+        if songs.is_empty(){continue;}
         have += 1;
         for s in songs {
             let e = total.entry(s.key.clone()).or_insert_with(|| (s.clone(), 0));
@@ -562,7 +564,7 @@ async fn period(state: &AppState, region: &str, days: i64) -> AppResult<(Vec<Cha
         }
     }
     let mut list: Vec<(ChartSong, u64)> = total.into_values().collect();
-    list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    list.sort_by(|(a,na),(b,nb)|nb.cmp(na).then_with(||a.key.cmp(&b.key)));
     Ok((list.into_iter().take(100).map(|(s, _)| s).collect(), have))
 }
 
@@ -580,6 +582,7 @@ pub fn start_daily(app: &tauri::AppHandle) {
                     tracing::debug!(error = %e, region, "chart snapshot failed");
                 }
             }
+            let _=tauri::Emitter::emit(&app,"categories:covers",());
             tokio::time::sleep(std::time::Duration::from_secs(3 * 3600)).await;
         }
     });

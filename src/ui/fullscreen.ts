@@ -1,5 +1,5 @@
 // «Сейчас играет» fullscreen (mockups 2 and 3) with the «Вид» settings drawer.
-import { wheelVolume } from './wheel_volume';
+import { wheelVolume, volumeChanged } from './wheel_volume';
 import { api, coverUrl, errorMessage, fmtTime } from './api';
 import { clock } from './clock';
 import { h, isVisible, onVisibilityChange, toast } from './dom';
@@ -80,12 +80,13 @@ export class Fullscreen {
     });
     this.volume = new Slider(
       T('Громкость'),
-      (v) => void api.setVolume(v, false),
-      (v) => void api.setVolume(v, true),
+      (v) => {volumeChanged(v);void api.setVolume(v, false);},
+      (v) => {volumeChanged(v);void api.setVolume(v, true);},
     );
     this.muteBtn.addEventListener('click', () => {
       const v = (store.snapshot?.volume ?? 0) > 0 ? 0 : 0.8;
       this.volume.set(v);
+      volumeChanged(v);
       void api.setVolume(v, true);
     });
 
@@ -132,7 +133,7 @@ export class Fullscreen {
         if (over?.closest('.lyrics-view, .fs-drawer, input, textarea')) return;
         wheelVolume(e, (v, persist) => {
           this.volume.set(v);
-          setIcon(this.muteBtn, v < 0.02 ? I.mute : v < 0.5 ? I.volLow : I.vol);
+          setIcon(this.muteBtn, v <= 0 ? I.mute : v < 0.5 ? I.volLow : I.vol);
           void api.setVolume(v, persist);
         });
       },

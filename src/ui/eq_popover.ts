@@ -12,21 +12,9 @@ import { onRoom, room } from './views/rooms';
 import { ParametricEqPanel, defaultParametricBands, parametricResponse } from './parametric_eq';
 import { EqComparisonPanel } from './eq_comparison';
 import type { EqComparison } from './api';
+import { eqPresets,eqPreset } from './eq_presets';
 
 const BANDS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
-
-const PRESETS: Record<string, [string, number[]]> = {
-  flat: [T('Ровно'), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
-  bass: [T('Бас +'), [6, 5, 3, 1, 0, -1, 0, 1, 2, 2]],
-  bass_cut: [T('Меньше баса'), [-6, -4, -2, 0, 0, 0, 0, 0, 0, 0]],
-  treble: [T('Высокие +'), [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]],
-  vocal: [T('Вокал'), [-2, -2, -1, 1, 3, 4, 3, 1, 0, -1]],
-  rock: [T('Рок'), [5, 3, 1, -1, -2, -1, 1, 3, 4, 5]],
-  electronic: [T('Электроника'), [5, 4, 1, 0, -2, 1, 0, 2, 4, 5]],
-  acoustic: [T('Акустика'), [3, 2, 1, 1, 2, 2, 3, 3, 2, 1]],
-  night: [T('Ночь (тихо)'), [-3, -2, 0, 1, 2, 2, 1, 0, -2, -4]],
-  custom: [T('Свой'), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
-};
 
 const toDb = (v: number) => Math.round((v * 24 - 12) * 2) / 2;
 const toPos = (db: number) => (db + 12) / 24;
@@ -41,6 +29,10 @@ export class EqPopover {
   private sliders: Slider[] = [];
   private values: HTMLElement[] = [];
   private preset: HTMLSelectElement;
+  private presetInfo=h('p',{class:'muted small eq-preset-info'});
+  private strength!:Slider;
+  private strengthValue=h('span',{class:'eq-val'});
+  private presetRevision=0;
   private enabledBtn: HTMLButtonElement;
   private preampSlider: Slider;
   private preampValue = h('span', { class: 'eq-val' });
@@ -65,30 +57,33 @@ export class EqPopover {
     h('option',{value:'graphic',text:T('Обычный · 10 полос')}),h('option',{value:'parametric',text:T('Точный · частота и ширина')}));
   private graphicBands!: HTMLElement;
   private graphicScale!: HTMLElement;
-  private parametric = new ParametricEqPanel(bands=>{this.eq.parametric=bands;this.eq.enabled=true;this.commit(true);});
+  private parametric = new ParametricEqPanel(bands=>{this.eq.parametric=bands;this.eq.preset='custom';this.eq.enabled=true;this.commit(true);});
   private comparison = new EqComparisonPanel();
 
   constructor() {
     this.mode.addEventListener('change',()=>{
       this.eq.mode=this.mode.value as 'graphic'|'parametric';
       if(this.eq.mode==='parametric'&&!this.eq.parametric?.length)this.eq.parametric=defaultParametricBands();
-      this.commit(true);
+      if(eqPreset(this.eq.preset)) void this.applyPreset(this.eq.preset,this.eq.preset_strength??100,true);
+      else this.commit(true);
     });
     this.enabledBtn = h('button', { type: 'button', class: 'toggle', role: 'switch', 'aria-label': T('Эквалайзер') }, h('span', { class: 'toggle-knob' }));
     this.enabledBtn.addEventListener('click', () => {
       this.eq.enabled = !this.eq.enabled;
       this.commit(true);
     });
-    this.preset = h('select', { class: 'input select' });
-    for (const [key, [label]] of Object.entries(PRESETS)) this.preset.append(h('option', { value: key, text: label }));
+    this.preset = h('select', { class: 'input select','aria-label':T('Пресет эквалайзера') });
+    for (const group of new Set(eqPresets.map(p=>p.group))) {
+      const options=h('optgroup',{label:T(group)});
+      for(const p of eqPresets.filter(p=>p.group===group)) options.append(h('option',{value:p.id,text:T(p.title)}));
+      this.preset.append(options);
+    }
+    this.preset.append(h('option',{value:'custom',text:T('Свой')}));
     this.preset.addEventListener('change', () => {
-      const p = PRESETS[this.preset.value];
-      if (!p) return;
-      this.eq.preset = this.preset.value;
-      if (this.preset.value !== 'custom') this.eq.gains = [...p[1]];
-      this.eq.enabled = true;
-      this.commit(true);
+      if(this.preset.value==='custom'){this.eq.preset='custom';this.commit(true);return;}
+      void this.applyPreset(this.preset.value,100,true);
     });
+    this.strength=new Slider(T('Выраженность пресета'),v=>void this.applyPreset(this.eq.preset,Math.round(v*150),false),v=>void this.applyPreset(this.eq.preset,Math.round(v*150),true));
     const close = iconButton(I.close, T('Закрыть'));
     close.addEventListener('click', () => this.setOpen(false));
     // «Сбросить»: every band and the preamp to zero
@@ -179,10 +174,12 @@ export class EqPopover {
     this.el = h(
       'div',
       { class: 'eq-pop panel', role: 'dialog', 'aria-label': T('Эквалайзер') },
-      h('div', { class: 'eq-head' }, h('span', { class: 'strong', text: T('Эквалайзер') }), this.enabledBtn, h('div', { class: 'spacer' }), reset, this.preset, close),
+      h('div', { class: 'eq-head' }, h('span', { class: 'strong', text: T('Эквалайзер') }), this.enabledBtn, h('div', { class: 'spacer' }), reset, close),
       this.deviceRow,
       this.note,
       h('div',{class:'eq-mode'},this.mode),
+      h('div',{class:'eq-mode eq-preset-controls'},this.preset),this.presetInfo,
+      h('div',{class:'eq-pre'},h('span',{class:'muted small',text:T('Выраженность пресета')}),this.strength.el,this.strengthValue),
       curveBox,
       (this.graphicScale = h('div', { class: 'eq-scale' }, h('span', { text: '+12' }), h('span', { text: '0' }), h('span', { text: '−12' }))),
       bands,
@@ -259,6 +256,7 @@ export class EqPopover {
   }
 
   private setPreamp(v: number, persist: boolean): void {
+    this.eq.preset='custom';
     this.eq.preamp = Math.round((v * 24 - 18) * 2) / 2; // −18…+6 dB
     this.commit(persist);
   }
@@ -330,19 +328,32 @@ export class EqPopover {
   }
 
   private commit(persist: boolean): void {
+    this.presetRevision++;
     this.render();
     api.eqSet(this.eq, persist).catch((e) => toast(errorMessage(e), 'error'));
     this.onToggle?.(this.open, this.eq.enabled);
+  }
+
+  private async applyPreset(id:string,strength:number,persist:boolean):Promise<void> {
+    if(!eqPreset(id))return;
+    const revision=++this.presetRevision;
+    try {const eq=await api.eqPresetApply(id,this.eq.mode??'graphic',strength,persist);
+      if(revision!==this.presetRevision)return;this.eq=eq;this.render();this.onToggle?.(this.open,eq.enabled);
+    }catch(e){if(revision===this.presetRevision){this.render();toast(errorMessage(e),'error');}}
   }
 
   private render(): void {
     const parametric=this.eq.mode==='parametric';
     this.el.classList.toggle('is-parametric',parametric);this.graphicScale.hidden=parametric;
     this.mode.value=parametric?'parametric':'graphic';this.graphicBands.hidden=parametric;this.parametric.el.hidden=!parametric;
-    this.preset.hidden=parametric;this.parametric.update(this.eq.parametric??[]);
+    this.parametric.update(this.eq.parametric??[]);
     this.enabledBtn.classList.toggle('is-on', this.eq.enabled);
     this.enabledBtn.setAttribute('aria-checked', String(this.eq.enabled));
-    this.preset.value = PRESETS[this.eq.preset] ? this.eq.preset : 'custom';
+    const preset=eqPreset(this.eq.preset);
+    this.preset.value = preset ? this.eq.preset : 'custom';
+    this.presetInfo.textContent=preset ? T(preset.description) : T('Своя настройка полос. Пресеты доступны в обоих режимах.');
+    this.strength.el.style.pointerEvents=preset?'':'none';this.strength.el.tabIndex=preset?0:-1;this.strength.el.setAttribute('aria-disabled',String(!preset));
+    this.strength.set((this.eq.preset_strength??100)/150);this.strengthValue.textContent=`${this.eq.preset_strength??100}%`;
     this.eq.gains.forEach((g, i) => {
       this.sliders[i]!.set(toPos(g));
       this.values[i]!.textContent = (g > 0 ? '+' : '') + String(g).replace('.', ',');

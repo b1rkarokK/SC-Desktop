@@ -1,0 +1,979 @@
+[
+  {
+    "id": "flat",
+    "title": "Ровно",
+    "group": "Основные",
+    "description": "Без изменения частотного баланса.",
+    "gains": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "preamp": 0,
+    "parametric": []
+  },
+  {
+    "id": "bass",
+    "title": "Плотный бас",
+    "group": "Характер",
+    "description": "Подчёркивает удар и низ, слегка освобождает нижнюю середину.",
+    "gains": [
+      4,
+      5,
+      3,
+      0,
+      -1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 60,
+        "gain": 5,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 220,
+        "gain": -1.5,
+        "q": 1.1
+      },
+      {
+        "enabled": true,
+        "hz": 1500,
+        "gain": 0.5,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "sub_bass",
+    "title": "Глубокий саб-бас",
+    "group": "Характер",
+    "description": "Акцент на самом низком басе; эффект зависит от наушников и колонок.",
+    "gains": [
+      6,
+      4,
+      1,
+      -1,
+      -1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 38,
+        "gain": 5.5,
+        "q": 0.75
+      },
+      {
+        "enabled": true,
+        "hz": 85,
+        "gain": 2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 220,
+        "gain": -1.5,
+        "q": 1
+      }
+    ]
+  },
+  {
+    "id": "bass_cut",
+    "title": "Меньше баса",
+    "group": "Характер",
+    "description": "Убирает избыточный гул и давление низких частот.",
+    "gains": [
+      -6,
+      -4,
+      -2,
+      -1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 40,
+        "gain": -5,
+        "q": 0.65
+      },
+      {
+        "enabled": true,
+        "hz": 100,
+        "gain": -2.5,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 240,
+        "gain": -1,
+        "q": 1.1
+      }
+    ]
+  },
+  {
+    "id": "warm",
+    "title": "Тёплый и мягкий",
+    "group": "Характер",
+    "description": "Небольшой вес внизу, мягче верхняя середина.",
+    "gains": [
+      1,
+      2,
+      2,
+      1,
+      0,
+      0,
+      -1,
+      -2,
+      -1,
+      -1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 100,
+        "gain": 2,
+        "q": 0.7
+      },
+      {
+        "enabled": true,
+        "hz": 350,
+        "gain": 0.8,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 3200,
+        "gain": -2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 9500,
+        "gain": -1,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "clarity",
+    "title": "Разборчивость",
+    "group": "Характер",
+    "description": "Меньше мутности, яснее атаки и детали середины.",
+    "gains": [
+      0,
+      0,
+      -1,
+      -2,
+      -1,
+      1,
+      2,
+      2,
+      1,
+      0
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 250,
+        "gain": -2.5,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 1100,
+        "gain": 0.8,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 3000,
+        "gain": 2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 7500,
+        "gain": 1,
+        "q": 0.8
+      }
+    ]
+  },
+  {
+    "id": "treble",
+    "title": "Яркие высокие",
+    "group": "Характер",
+    "description": "Добавляет присутствие и верхние частоты.",
+    "gains": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      2,
+      3,
+      4,
+      3
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 2200,
+        "gain": 1.5,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 5200,
+        "gain": 2,
+        "q": 0.85
+      },
+      {
+        "enabled": true,
+        "hz": 11000,
+        "gain": 3.5,
+        "q": 0.65
+      }
+    ]
+  },
+  {
+    "id": "air",
+    "title": "Воздух и детали",
+    "group": "Характер",
+    "description": "Лёгкий акцент на верхнем диапазоне без усиления баса.",
+    "gains": [
+      0,
+      0,
+      0,
+      -0.5,
+      0,
+      0,
+      0.5,
+      1,
+      2,
+      3
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 300,
+        "gain": -0.7,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 4500,
+        "gain": 0.8,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 12500,
+        "gain": 3,
+        "q": 0.6
+      }
+    ]
+  },
+  {
+    "id": "soft_highs",
+    "title": "Мягкие высокие",
+    "group": "Характер",
+    "description": "Смягчает резкость и свистящие высокие частоты.",
+    "gains": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -1,
+      -2,
+      -3,
+      -2
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 3000,
+        "gain": -1.5,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 6500,
+        "gain": -3,
+        "q": 1.6
+      },
+      {
+        "enabled": true,
+        "hz": 12000,
+        "gain": -1.5,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "vocal",
+    "title": "Вокал вперёд",
+    "group": "Вокал и речь",
+    "description": "Освобождает середину для голоса, сохраняет умеренный низ.",
+    "gains": [
+      -1,
+      -1,
+      -1,
+      0,
+      1,
+      2,
+      3,
+      2,
+      0,
+      -1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 140,
+        "gain": -1,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 400,
+        "gain": -1,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 1500,
+        "gain": 2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 3200,
+        "gain": 2,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 11000,
+        "gain": -1,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "female_vocal",
+    "title": "Высокий вокал",
+    "group": "Вокал и речь",
+    "description": "Подчёркивает верхнюю середину и слегка смягчает сибилянты.",
+    "gains": [
+      -1,
+      -1,
+      0,
+      0,
+      1,
+      1.5,
+      2.5,
+      1.5,
+      -1,
+      1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 180,
+        "gain": -1,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 1700,
+        "gain": 2,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 3300,
+        "gain": 1.5,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 6500,
+        "gain": -1.5,
+        "q": 2
+      },
+      {
+        "enabled": true,
+        "hz": 12500,
+        "gain": 1,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "speech",
+    "title": "Речь и подкасты",
+    "group": "Вокал и речь",
+    "description": "Меньше низкого гула, больше разборчивости речи; шум не удаляет.",
+    "gains": [
+      -5,
+      -3,
+      -1,
+      0,
+      1,
+      2,
+      3,
+      2,
+      0,
+      -2
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 45,
+        "gain": -5,
+        "q": 0.7
+      },
+      {
+        "enabled": true,
+        "hz": 150,
+        "gain": -1.5,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 1100,
+        "gain": 1.5,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 2700,
+        "gain": 3,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 12000,
+        "gain": -2,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "rock",
+    "title": "Рок",
+    "group": "Жанры",
+    "description": "Акцент на ударе баса и гитарах с умеренной яркостью.",
+    "gains": [
+      3,
+      3,
+      1,
+      -1,
+      -1,
+      0,
+      1,
+      2,
+      2,
+      1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 65,
+        "gain": 3,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 300,
+        "gain": -1.5,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 2300,
+        "gain": 1.5,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 6500,
+        "gain": 2,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "metal",
+    "title": "Тяжёлый рок и металл",
+    "group": "Жанры",
+    "description": "Чётче удар, меньше плотной мутности, мягче резкая середина.",
+    "gains": [
+      2,
+      3,
+      1,
+      -2,
+      -1,
+      1,
+      1,
+      0,
+      1,
+      1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 65,
+        "gain": 3,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 270,
+        "gain": -2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 1400,
+        "gain": 1.2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 3800,
+        "gain": -1,
+        "q": 1.8
+      },
+      {
+        "enabled": true,
+        "hz": 8500,
+        "gain": 1,
+        "q": 0.8
+      }
+    ]
+  },
+  {
+    "id": "electronic",
+    "title": "Электроника",
+    "group": "Жанры",
+    "description": "Глубокий низ и ясные атаки, без избытка нижней середины.",
+    "gains": [
+      4,
+      3,
+      1,
+      -1,
+      -2,
+      0,
+      1,
+      2,
+      2,
+      2
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 42,
+        "gain": 3.5,
+        "q": 0.7
+      },
+      {
+        "enabled": true,
+        "hz": 100,
+        "gain": 1.5,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 330,
+        "gain": -2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 3500,
+        "gain": 1.5,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 10500,
+        "gain": 2,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "hiphop",
+    "title": "Хип-хоп",
+    "group": "Жанры",
+    "description": "Бас и подача голоса, сдержанные резкие высокие.",
+    "gains": [
+      4,
+      4,
+      2,
+      0,
+      -1,
+      1,
+      2,
+      1,
+      0,
+      0
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 45,
+        "gain": 3,
+        "q": 0.7
+      },
+      {
+        "enabled": true,
+        "hz": 90,
+        "gain": 2,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 400,
+        "gain": -1,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 2100,
+        "gain": 2,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 6500,
+        "gain": -0.7,
+        "q": 1.3
+      }
+    ]
+  },
+  {
+    "id": "acoustic",
+    "title": "Акустика",
+    "group": "Жанры",
+    "description": "Естественный корпус инструментов и немного атаки струн.",
+    "gains": [
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 120,
+        "gain": 1,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 450,
+        "gain": -0.6,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 2300,
+        "gain": 1.5,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 9000,
+        "gain": 1,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "jazz",
+    "title": "Джаз",
+    "group": "Жанры",
+    "description": "Умеренная теплота и присутствие инструментов.",
+    "gains": [
+      0,
+      1,
+      1,
+      0,
+      0,
+      0.5,
+      1,
+      0.5,
+      1,
+      0
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 110,
+        "gain": 1.3,
+        "q": 0.7
+      },
+      {
+        "enabled": true,
+        "hz": 350,
+        "gain": -0.7,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 2200,
+        "gain": 1,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 8500,
+        "gain": 1,
+        "q": 0.75
+      }
+    ]
+  },
+  {
+    "id": "classical",
+    "title": "Классика",
+    "group": "Жанры",
+    "description": "Деликатная коррекция без сильного изменения баланса.",
+    "gains": [
+      0,
+      0,
+      0.5,
+      0,
+      0,
+      0,
+      0.5,
+      1,
+      0.5,
+      0.5
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 120,
+        "gain": 0.5,
+        "q": 0.7
+      },
+      {
+        "enabled": true,
+        "hz": 550,
+        "gain": -0.4,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 4000,
+        "gain": 1,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 12000,
+        "gain": 0.5,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "pop",
+    "title": "Поп",
+    "group": "Жанры",
+    "description": "Умеренные бас, голос и яркость для повседневного прослушивания.",
+    "gains": [
+      2,
+      2,
+      0,
+      -1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 75,
+        "gain": 2,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 300,
+        "gain": -1,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 2200,
+        "gain": 1.7,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 10000,
+        "gain": 1,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "night",
+    "title": "Ночь · мягкий баланс",
+    "group": "Сценарии",
+    "description": "Сдерживает бас и резкие высокие; не заменяет ограничение громкости.",
+    "gains": [
+      -4,
+      -3,
+      -1,
+      0,
+      1,
+      1,
+      0,
+      -1,
+      -2,
+      -3
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 40,
+        "gain": -4,
+        "q": 0.65
+      },
+      {
+        "enabled": true,
+        "hz": 110,
+        "gain": -2,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 1100,
+        "gain": 1,
+        "q": 0.8
+      },
+      {
+        "enabled": true,
+        "hz": 5000,
+        "gain": -1.5,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 12000,
+        "gain": -2.5,
+        "q": 0.7
+      }
+    ]
+  },
+  {
+    "id": "small_speakers",
+    "title": "Небольшие колонки",
+    "group": "Сценарии",
+    "description": "Меньше недоступного саб-баса, больше читаемого верхнего баса.",
+    "gains": [
+      -6,
+      -2,
+      2,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      -1
+    ],
+    "preamp": 0,
+    "parametric": [
+      {
+        "enabled": true,
+        "hz": 35,
+        "gain": -6,
+        "q": 0.65
+      },
+      {
+        "enabled": true,
+        "hz": 140,
+        "gain": 2,
+        "q": 1
+      },
+      {
+        "enabled": true,
+        "hz": 300,
+        "gain": 0.5,
+        "q": 1.1
+      },
+      {
+        "enabled": true,
+        "hz": 2800,
+        "gain": 1,
+        "q": 0.9
+      },
+      {
+        "enabled": true,
+        "hz": 13000,
+        "gain": -1,
+        "q": 0.7
+      }
+    ]
+  }
+]

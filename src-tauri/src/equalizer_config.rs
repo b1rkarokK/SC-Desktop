@@ -30,12 +30,13 @@ pub struct EqConfig {
     pub preamp: f32,
     pub gains: [f32; 10],
     pub preset: String,
+    pub preset_strength:u8,
     pub mode: EqMode,
     pub parametric: Vec<ParametricBand>,
 }
 impl Default for EqConfig {
     fn default() -> Self {
-        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "flat".into(), mode: EqMode::Graphic, parametric: Vec::new() }
+        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "flat".into(), preset_strength:100, mode: EqMode::Graphic, parametric: Vec::new() }
     }
 }
 impl EqConfig {
@@ -50,6 +51,7 @@ impl EqConfig {
         Some(incoming.normalized())
     }
     pub fn normalized(mut self) -> Self {
+        self.preset_strength=self.preset_strength.min(150);
         self.preamp = finite(self.preamp, 0.0).clamp(-60.0, 24.0);
         for gain in &mut self.gains { *gain = finite(*gain, 0.0).clamp(-12.0, 12.0); }
         self.parametric = self.parametric.into_iter().take(MAX_PARAMETRIC_BANDS).map(ParametricBand::normalized).collect();

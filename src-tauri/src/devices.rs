@@ -27,6 +27,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Listener, Manager};
+use tauri_plugin_dialog::{DialogExt,MessageDialogButtons,MessageDialogResult};
 
 use crate::{
     error::{AppError, AppResult},
@@ -925,23 +926,42 @@ impl Devices {
                         let dev = v["dev"].as_str().unwrap_or("").to_owned();
                         let name = v["name"].as_str().unwrap_or("Телефон").to_owned();
                         let user = v["me"]["username"].as_str().unwrap_or("").to_owned();
-                        if let Some(p) = this.inner.lock().unwrap_or_else(|e| e.into_inner()).pairing.as_mut() {
-                            p.offer = Some((dev.clone(), name.clone(), v.clone()));
-                        }
-                        let _ = this.app.emit("devices:account-offer", json!({ "dev": dev, "name": name, "user": user }));
+                        let new={let mut g=this.inner.lock().unwrap_or_else(|e|e.into_inner());
+                            if let Some(p)=g.pairing.as_mut().filter(|p|p.chan==watched&&p.offer.is_none()&&p.asking.is_none()) {p.offer=Some((dev.clone(),name.clone(),v.clone()));true}else{false}};
+                        if new {this.confirm_pairing(watched.clone(),dev,name,Some(user));}
                     }
                     if v["t"] == "hello" {
                         let (dev, name) = (v["dev"].as_str().unwrap_or("").to_owned(), v["name"].as_str().unwrap_or("Телефон").to_owned());
-                        if let Some(p) = this.inner.lock().unwrap_or_else(|e| e.into_inner()).pairing.as_mut() {
-                            p.asking = Some((dev.clone(), name.clone()));
-                        }
-                        let _ = this.app.emit("devices:pair-request", json!({ "dev": dev, "name": name }));
+                        let new={let mut g=this.inner.lock().unwrap_or_else(|e|e.into_inner());
+                            if let Some(p)=g.pairing.as_mut().filter(|p|p.chan==watched&&!p.take&&p.asking.is_none()&&p.offer.is_none()) {p.asking=Some((dev.clone(),name.clone()));true}else{false}};
+                        if new {this.confirm_pairing(watched.clone(),dev,name,None);}
                     }
                 }
             }
             this.pair_stop_if(&watched);
         });
         Ok(url)
+    }
+
+    /// Native confirmation remains available even when UI events are unavailable
+    /// or the user navigated away. Bind approval to the exact QR/device shown.
+    fn confirm_pairing(self:&Arc<Self>,chan:String,dev:String,name:String,user:Option<String>) {
+        crate::tray::show_main(&self.app);
+        let account=user.is_some();
+        let message=match user {Some(user)=>format!("Телефон «{name}» предлагает вход в SoundCloud как «{user}». Разрешить вход на этом компьютере?"),None=>format!("Подключить телефон «{name}»? Он получит вход в SoundCloud с этого компьютера. Подтверждайте только своё устройство.")};
+        let this=self.clone();
+        let mut dialog=self.app.dialog().message(message).title("SC Desk — подключение телефона").buttons(MessageDialogButtons::YesNo);
+        if let Some(window)=self.app.get_webview_window("main") {dialog=dialog.parent(&window);}
+        dialog.show_with_result(move|result|{
+            let current=this.inner.lock().unwrap_or_else(|p|p.into_inner()).pairing.as_ref().is_some_and(|p|p.chan==chan&&if account {p.offer.as_ref().is_some_and(|(id,_,_)|id==&dev)}else{p.asking.as_ref().is_some_and(|(id,_)|id==&dev)});
+            if !current{return;}
+            let allow=matches!(result,MessageDialogResult::Yes);
+            tauri::async_runtime::spawn(async move {
+                let result=if account {this.account_answer(allow).await}else{this.pair_answer(allow).await};
+                if let Err(e)=result {tracing::warn!(kind=e.kind(),"phone pairing failed");this.pair_stop_if(&chan);this.app.dialog().message("Не удалось завершить подключение. Проверьте сеть и создайте новый QR-код.").title("SC Desk").show(|_|{});}
+                let _=this.app.emit("devices:pair-finished",());
+            });
+        });
     }
 
     fn pair_stop_if(&self, chan: &str) {

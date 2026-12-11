@@ -129,6 +129,7 @@ export interface EqConfig {
   preamp: number;
   gains: number[];
   preset: string;
+  preset_strength?:number;
   mode?: 'graphic' | 'parametric';
   parametric?: ParametricBand[];
 }
@@ -486,8 +487,9 @@ export const api = {
   downloadRemove: (trackId: number) => invoke<void>('download_remove', { trackId }),
   homeSections: (force: boolean) => invoke<HomeSection[]>('home_sections', { force }),
   categoryTracks: (key: string, queries: string[]) => invoke<Track[]>('category_tracks', { key, queries }),
-  categoryCovers: (tiles: { key: string; mix: string | null; queries: string[] | null; pick: string | null; chart: string | null }[]) =>
-    invoke<Record<string, string[]>>('category_covers', { tiles }),
+  categoryCovers: (tiles: { key: string; mix: string | null; queries: string[] | null; pick: string | null; chart: string | null }[],force=false) =>
+    invoke<Record<string, string[]>>('category_covers', { tiles,force }),
+  chartHistoryStatus: () => invoke<Record<string,{days:number;required:number;updated_at:number|null}>>('chart_history_status'),
   chartPage: (kind: string) => invoke<ChartPage>('chart_page', { kind }),
   chartYears: () => invoke<number[]>('chart_years'),
   picks: (kind: string) => invoke<Track[]>('picks', { kind }),
@@ -631,6 +633,8 @@ export const api = {
   queuePlay: (at: number) => invoke<void>('queue_play', { at }),
   playlistSetTracks: (playlistId: number, trackIds: number[]) => invoke<void>('playlist_set_tracks', { playlistId, trackIds }),
   eqSet: (eq: EqConfig, persist: boolean) => invoke<void>('eq_set', { eq, persist }),
+  eqPresetApply: (id:string,mode:'graphic'|'parametric',strength:number,persist=true) => invoke<EqConfig>('eq_preset_apply',{id,mode,strength,persist}),
+  releaseHistory: (force=false) => invoke<{releases:{version:string;title:string;published_at:string;notes:string;prerelease:boolean}[];current_version:string;updated_at:number;stale:boolean}>('release_history',{force}),
   soundPresetSet: (depth: number, space: number) => invoke<void>('sound_preset_set', { depth, space }),
   audioDevices: () => invoke<AudioDevices>('audio_devices'),
   audioDeviceSet: (name: string | null) => invoke<void>('audio_device_set', { name }),

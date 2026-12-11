@@ -3,6 +3,15 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.5] - 2026-12-11
+
+- Desktop: the mouse wheel restores sound from mute and adjusts volume in small steps. Volume and mute are synchronized across Windows audio engines.
+- Desktop: parametric EQ, level-matched sound comparison, and 22 presets for both EQ modes with adjustable strength.
+- Desktop: a dedicated update history in Settings with offline caching.
+- Desktop: fixes for download queues, player startup, All Sources styling, search, categories, and chart period display.
+- Wave: improved CLAP analysis, Opus support, dislike handling, and model caching. Added more public catalogs.
+- Android: fixed download resume, saved sources, public catalog favorites, and email sign-in completion. Improved QR pairing with desktop confirmation.
+
 ## [1.5.4] - 2026-12-05
 
 - Desktop: fixed low playback volume. The slider now directly controls signal gain without an additional attenuation curve; the web player uses the same scale.

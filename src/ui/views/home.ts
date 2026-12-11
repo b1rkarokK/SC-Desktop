@@ -112,6 +112,7 @@ export class HomeView implements View {
     this.refreshBtn.disabled = true;
     try {
       if (this.tabs.value === 'home') await this.loadHome(true);
+      else if(this.tabs.value === 'categories') await this.loadCovers(true);
       else await this.loadFeed(false);
     } finally {
       this.refreshBtn.disabled = false;
@@ -143,7 +144,7 @@ export class HomeView implements View {
   }
 
   private render(): void {
-    this.refreshBtn.hidden = this.tabs.value === 'categories' || !store.auth.has_credentials;
+    this.refreshBtn.hidden = !store.auth.has_credentials && this.tabs.value !== 'categories';
     if (!store.auth.has_credentials && this.tabs.value !== 'categories') {
       this.body.replaceChildren(signInPrompt(T('Войдите в SoundCloud, чтобы видеть здесь подборки, ленту и свои лайки.')));
       return;
@@ -167,11 +168,16 @@ export class HomeView implements View {
 
   private covers: Record<string, string[]> = {};
   private coversAsked = false;
+  private coversAt=0;
+  private coversLoading=false;
+  private chartHistory:Record<string,{days:number;required:number;updated_at:number|null}>={};
 
   /** «Ящик пластинок»: a fan of the top-3 covers and an orange mark. */
   private renderCategories(): void {
     const tile = (c: Category) => {
-      const urls = this.covers[c.key] ?? [];
+      const history=c.chart ? this.chartHistory[c.chart] : undefined;
+      const partial=history && history.required>1 && history.days<history.required;
+      const urls = partial ? [] : this.covers[c.key] ?? [];
       // back to front: №3, №2, №1 on top
       const fan = h('div', { class: 'crate' });
       for (let i = 2; i >= 0; i--) {
@@ -182,13 +188,13 @@ export class HomeView implements View {
             : h('div', { class: `crate-cover crate-${i} crate-empty` }, i === 0 ? (c.icon ? icon(c.icon) : h('span', { class: 'cat-mark', text: c.mark ?? '' })) : null),
         );
       }
-      const mark = c.pick ? T('только у нас') : c.chart ? (/:\d{4}$/.test(c.chart) ? T('по годам') : T('№1 сейчас')) : c.mix ? T('№1 сегодня') : T('лучшее');
+      const mark = partial ? T('История: {0}/{1} дней',history.days,history.required) : c.pick ? T('только у нас') : c.chart ? (/:\d{4}$/.test(c.chart) ? T('по годам') : T('№1 сейчас')) : c.mix ? T('№1 сегодня') : T('лучшее');
       const b = h(
         'button',
-        { type: 'button', class: 'cat-tile' },
+        { type: 'button', class: 'cat-tile',title:history?.updated_at ? T('Обновлено: {0}',new Date(history.updated_at*1000).toLocaleString()) : c.title },
         h('span', { class: 'cat-chip', text: mark }),
         h('span', { class: 'cat-title', text: c.title }),
-        h('span', { class: 'cat-sub', text: c.note ?? (c.mix ? T('чарт · каждый день') : T('из любимых подборок')) }),
+        h('span', { class: 'cat-sub', text: partial ? T('Неполный период · накоплено {0} из {1} дней',history.days,history.required) : c.note ?? (c.mix ? T('чарт · каждый день') : T('из любимых подборок')) }),
         fan,
       );
       b.addEventListener('click', () => (c.chart ? openChart(c.chart) : c.mix ? openMix(c.mix) : openCategory(c.key)));
@@ -200,20 +206,23 @@ export class HomeView implements View {
     if (!this.coversAsked) {
       this.coversAsked = true;
       void listen('categories:covers', () => void this.loadCovers());
-      void this.loadCovers();
     }
+    if(Date.now()-this.coversAt>30*60_000) void this.loadCovers();
   }
 
-  private async loadCovers(): Promise<void> {
+  private async loadCovers(force=false): Promise<void> {
+    if(this.coversLoading)return;
+    this.coversLoading=true;this.coversAt=Date.now();
     const tiles = CATEGORY_GROUPS.flatMap((g) => g.items).map((c) => ({ key: c.key, mix: c.mix ?? null, queries: c.queries ?? null, pick: c.pick ?? null, chart: c.chart ?? null }));
     try {
-      const got = await api.categoryCovers(tiles);
-      const changed = Object.keys(got).some((k) => String(got[k]) !== String(this.covers[k]));
+      const [got,history] = await Promise.all([api.categoryCovers(tiles,force),api.chartHistoryStatus()]);
+      const changed = Object.keys(got).some((k) => String(got[k]) !== String(this.covers[k])) || JSON.stringify(history)!==JSON.stringify(this.chartHistory);
       this.covers = got;
+      this.chartHistory=history;
       if (changed && this.tabs.value === 'categories') this.renderCategories();
     } catch {
       /* covers are cosmetic */
-    }
+    } finally {this.coversLoading=false;}
   }
 
   private renderFeed(): void {

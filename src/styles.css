@@ -851,7 +851,8 @@ select {
 .row-title-line .row-title, .row-title-line .pb-title { min-width: 0; flex: 0 1 auto; }
 .quality-badge { flex: none; border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; font-size: 10px; line-height: 16px; color: var(--muted); white-space: nowrap; }
 .row-provider { flex: none; font-size: 10px; color: var(--muted); }
-.search-provider { max-width: 160px; font-size: 12px; }
+.search-provider { max-width: 160px; font-size: 12px; cursor: pointer; }
+.search-provider option { background: var(--bg); color: var(--text); }
 
 .row-artist {
   color: var(--muted);
@@ -1744,6 +1745,11 @@ select {
 .eq-head .select {
   width: 150px;
 }
+.eq-preset-controls select { width:100%; }
+.eq-preset-info { grid-column:1 / -1; margin:0; }
+.release-entry { border-bottom:1px solid var(--border); padding:14px 0; }
+.release-entry summary { display:flex;flex-wrap:wrap;align-items:center;gap:12px;cursor:pointer; }
+.release-notes { white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;padding:12px 0;user-select:text; }
 
 .eq-scale {
   display: flex;
