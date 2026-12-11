@@ -77,7 +77,7 @@ pub fn package(id: &str) -> Option<&'static PackageFile> {
 }
 pub fn cache_key(id: &str) -> String {
     format!(
-        "clap-slaney-v1-{}",
+        "clap-slaney-mid-v2-{}",
         package(id).map_or(id, |f| f.sha256.as_str())
     )
 }
@@ -175,11 +175,22 @@ pub fn verify(path: &Path, f: &PackageFile) -> AppResult<()> {
 
 /// All variants share the same embedding space but keep their own cached results.
 /// Unknown tracks get a neutral score; missing analysis must never ban a candidate.
+pub fn reference_coverage(cache:&HashMap<u64,Vec<f32>>,references:&[u64])->usize {
+    let mut seen=std::collections::HashSet::new();references.iter().filter(|id|seen.insert(**id)&&cache.get(id).is_some_and(|v|cosine(v,v).is_some())).count()
+}
+pub fn coherent_cache(current:HashMap<u64,Vec<f32>>,alternatives:Vec<HashMap<u64,Vec<f32>>>,references:&[u64])->HashMap<u64,Vec<f32>> {
+    let mut coverage=reference_coverage(&current,references);if coverage>=3{return current;}
+    let mut chosen=current;
+    for cache in alternatives {let count=reference_coverage(&cache,references);if count>coverage {coverage=count;chosen=cache;}}
+    chosen
+}
 pub struct SoundTaste {
     pub embeddings: HashMap<u64, Vec<f32>>,
     positive: Vec<u64>,
     negative: Vec<u64>,
     weight: f64,
+    baseline: f64,
+    confidence: f64,
 }
 impl SoundTaste {
     pub fn new(
@@ -195,12 +206,22 @@ impl SoundTaste {
                 .take(200)
                 .collect()
         };
-        let (positive, negative) = (keep(positive), keep(negative));
+        let (mut positive, negative):(Vec<u64>,Vec<u64>) = (keep(positive), keep(negative));
+        positive.retain(|id|!negative.contains(id));
+        let mut within=Vec::new();
+        for (i,id) in positive.iter().take(40).enumerate(){for other in positive.iter().take(40).skip(i+1){
+            if let Some(s)=cosine(&embeddings[id],&embeddings[other]){within.push(s);}
+        }}
+        within.sort_by(f32::total_cmp);
+        let baseline=if within.len()>=3 {f64::from(within[within.len()/2]).clamp(0.25,0.75)}else{0.55};
+        let confidence=positive.len() as f64/(positive.len() as f64+6.0);
         Self {
             embeddings,
             positive,
             negative,
             weight: f64::from(weight) / 100.0,
+            baseline,
+            confidence,
         }
     }
     pub fn factor(&self, id: u64) -> f64 {
@@ -218,13 +239,10 @@ impl SoundTaste {
             let n = sims.len().min(3);
             (n > 0).then(|| sims[..n].iter().map(|&x| f64::from(x)).sum::<f64>() / n as f64)
         };
-        let Some(good) = nearest(&self.positive) else {
-            return 1.0;
-        };
-        let bad = nearest(&self.negative).unwrap_or(-1.0);
-        (((good - 0.3) * 3.0 - (bad - good).max(0.0) * 3.0) * self.weight)
-            .exp()
-            .clamp(0.5, 2.0)
+        let good=nearest(&self.positive);let bad=nearest(&self.negative);
+        let fit=good.map_or(0.0,|g|(g-self.baseline)*2.5*self.confidence);
+        let avoid=match (good,bad){(Some(g),Some(b))=>(b-g+0.05).max(0.0)*4.0,(None,Some(b))=>(b-0.55).max(0.0)*4.0,_=>0.0};
+        ((fit-avoid)*self.weight).exp().clamp(0.3,1.8)
     }
 }
 pub fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
@@ -239,6 +257,29 @@ pub fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn axis(i:usize)->Vec<f32>{let mut v=vec![0.0;512];v[i]=1.0;v}
+    #[test]
+    fn a_candidate_closer_to_dislikes_must_not_receive_a_sound_boost(){
+        let mut candidate=axis(0);candidate[0]=0.6;candidate[1]=0.8;
+        let taste=SoundTaste::new(HashMap::from([(1,axis(0)),(2,axis(1)),(3,candidate)]),vec![1],vec![2],100);
+        assert!(taste.factor(3)<0.5,"a disliked sound was boosted: {}",taste.factor(3));
+    }
+    #[test]
+    fn one_reference_does_not_make_the_model_overconfident_and_negative_only_evidence_still_works(){
+        let embeddings=HashMap::from([(1,axis(0)),(2,axis(0))]);
+        let taste=SoundTaste::new(embeddings.clone(),vec![1],vec![],100);
+        assert!(taste.factor(2)>1.0&&taste.factor(2)<1.25);
+        let negative=SoundTaste::new(embeddings.clone(),vec![],vec![1],100);assert!(negative.factor(2)<0.5);
+        assert_eq!(SoundTaste::new(embeddings,vec![1],vec![],0).factor(2),1.0);
+    }
+    #[test]
+    fn precision_switch_uses_one_complete_cache_and_never_blends_track_vectors(){
+        let current=HashMap::from([(1,axis(0)),(99,axis(0))]);
+        let older=HashMap::from([(1,axis(1)),(2,axis(1)),(3,axis(1))]);
+        let selected=coherent_cache(current,vec![older],&[1,2,3]);assert!(!selected.contains_key(&99));assert_eq!(selected[&1],axis(1));
+        let current=HashMap::from([(1,axis(0)),(2,axis(0)),(3,axis(0))]);
+        assert_eq!(coherent_cache(current.clone(),vec![HashMap::from([(4,axis(1))])],&[1,2,3]),current);
+    }
     #[test]
     fn old_settings_and_invalid_settings() {
         let s: WaveSettings = serde_json::from_str("{}").unwrap();

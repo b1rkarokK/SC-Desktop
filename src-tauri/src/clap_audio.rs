@@ -1,9 +1,9 @@
 //! Audio-only CLAP, with the official unfused/rand_trunc Slaney front end.
 //! No Python, text encoder, CUDA or system-wide runtime installation.
 use crate::error::{AppError, AppResult};
-use rodio::{Decoder, Source};
+use rodio::Source;
 use rustfft::{num_complex::Complex, FftPlanner};
-use std::{io::Cursor, path::Path, sync::OnceLock};
+use std::{path::Path, sync::{Arc,OnceLock},time::Duration};
 
 const RATE: usize = 48000;
 const SAMPLES: usize = RATE * 10;
@@ -49,17 +49,7 @@ impl Engine {
         Ok(Self { session })
     }
     pub fn compute(&mut self, bytes: &[u8]) -> AppResult<Vec<f32>> {
-        let decoder = Decoder::new(Cursor::new(bytes.to_vec())).map_err(error)?;
-        let pcm: Vec<f32> = rodio::source::UniformSourceIterator::new(
-            decoder.convert_samples::<f32>(),
-            1,
-            RATE as u32,
-        )
-        .take(SAMPLES * 3)
-        .collect();
-        if pcm.len() < RATE {
-            return Err(error("аудиофрагмент слишком короткий"));
-        }
+        let pcm = representative_pcm(bytes)?;
         // Avoid always judging by an intro: use the middle 10 s of the bounded clip.
         let start = pcm.len().saturating_sub(SAMPLES) / 2;
         self.of_pcm(&pcm[start..(start + SAMPLES).min(pcm.len())])
@@ -83,6 +73,19 @@ impl Engine {
         }
         Ok(v)
     }
+}
+
+fn representative_pcm(bytes:&[u8])->AppResult<Vec<f32>> {
+    let data=Arc::new(bytes.to_vec());
+    let mut decoder=crate::audio_decode::open(data.clone()).map_err(error)?;
+    let at=decoder.total_duration().unwrap_or_default().saturating_sub(Duration::from_secs(30))/2;
+    let seeked=at>Duration::ZERO&&decoder.try_seek(at).is_ok();
+    if at>Duration::ZERO&&!seeked {decoder=crate::audio_decode::open(data.clone()).map_err(error)?;}
+    let mut pcm:Vec<f32>=rodio::source::UniformSourceIterator::new(decoder,1,RATE as u32).take(SAMPLES*3).collect();
+    // A clipped HLS file may still advertise the full song's duration.
+    if seeked&&pcm.len()<RATE {pcm=rodio::source::UniformSourceIterator::new(crate::audio_decode::open(data).map_err(error)?,1,RATE as u32).take(SAMPLES*3).collect();}
+    if pcm.len()<RATE{return Err(error("аудиофрагмент слишком короткий"));}
+    Ok(pcm)
 }
 
 /// Same Slaney triangular bank and area normalization as transformers.audio_utils.
@@ -166,6 +169,32 @@ pub(crate) fn features(pcm: &[f32]) -> Option<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opus_uses_the_same_decoder_as_playback_for_model_input(){
+        use ogg::writing::{PacketWriter,PacketWriteEndInfo};
+        let encoder=audiopus::coder::Encoder::new(audiopus::SampleRate::Hz48000,audiopus::Channels::Mono,audiopus::Application::Audio).unwrap();
+        let mut writer=PacketWriter::new(std::io::Cursor::new(Vec::new()));
+        let mut head=b"OpusHead".to_vec();head.extend([1,1,0,0]);head.extend(48000u32.to_le_bytes());head.extend([0,0,0]);
+        writer.write_packet(head,1,PacketWriteEndInfo::EndPage,0).unwrap();
+        let mut tags=b"OpusTags".to_vec();tags.extend([0;8]);writer.write_packet(tags,1,PacketWriteEndInfo::EndPage,0).unwrap();
+        for frame in 0..100 {let pcm:Vec<f32>=(0..960).map(|i|(std::f32::consts::TAU*440.0*(frame*960+i) as f32/48000.0).sin()*0.1).collect();
+            let mut packet=vec![0u8;4000];let n=encoder.encode_float(&pcm,&mut packet).unwrap();packet.truncate(n);
+            writer.write_packet(packet,1,if frame==99 {PacketWriteEndInfo::EndStream}else{PacketWriteEndInfo::NormalPacket},((frame+1)*960) as u64).unwrap();
+        }
+        let bytes=writer.into_inner().into_inner();assert!(crate::audio_decode::is_opus(&bytes));
+        let pcm=representative_pcm(&bytes).unwrap();assert!(pcm.len()>RATE);assert!(pcm.iter().all(|v|v.is_finite()));
+        assert!(pcm.iter().map(|v|v*v).sum::<f32>()/pcm.len() as f32>0.001);
+    }
+    #[test]
+    fn representative_audio_uses_the_body_of_a_long_track_instead_of_a_silent_intro(){
+        let rate=8000usize;let samples=rate*60;let mut wav=vec![0u8;44+samples*2];
+        wav[..4].copy_from_slice(b"RIFF");wav[4..8].copy_from_slice(&((36+samples*2) as u32).to_le_bytes());wav[8..16].copy_from_slice(b"WAVEfmt ");
+        wav[16..20].copy_from_slice(&16u32.to_le_bytes());wav[20..22].copy_from_slice(&1u16.to_le_bytes());wav[22..24].copy_from_slice(&1u16.to_le_bytes());
+        wav[24..28].copy_from_slice(&(rate as u32).to_le_bytes());wav[28..32].copy_from_slice(&((rate*2) as u32).to_le_bytes());wav[32..34].copy_from_slice(&2u16.to_le_bytes());wav[34..36].copy_from_slice(&16u16.to_le_bytes());wav[36..40].copy_from_slice(b"data");wav[40..44].copy_from_slice(&((samples*2) as u32).to_le_bytes());
+        for i in rate*22..rate*38 {let sample=((std::f32::consts::TAU*440.0*i as f32/rate as f32).sin()*16000.0) as i16;wav[44+i*2..46+i*2].copy_from_slice(&sample.to_le_bytes());}
+        let pcm=representative_pcm(&wav).unwrap();assert!(pcm.len()<=SAMPLES*3);
+        let middle=&pcm[10*RATE..20*RATE];let rms=(middle.iter().map(|s|s*s).sum::<f32>()/middle.len() as f32).sqrt();assert!(rms>0.1,"CLAP still analyzed the silent intro: {rms}");
+    }
     fn floats(p: impl AsRef<Path>) -> Vec<f32> {
         std::fs::read(p)
             .unwrap()

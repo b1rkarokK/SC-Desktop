@@ -21,7 +21,7 @@ data class SavedQueue(
 ) {
     fun json(): JSONObject = JSONObject().put("tracks", JSONArray().also { a -> tracks.forEach { t ->
         a.put(JSONObject().put("id", t.id).put("title", t.title).put("artist", t.artist)
-            .put("duration", t.durationMs).put("art", t.artwork).put("artistId", t.artistId).put("words", t.words))
+            .put("duration", t.durationMs).put("art", t.artwork).put("artistId", t.artistId).put("words", t.words).withTrackSource(t))
     } }).put("index", index).put("position", position).put("repeat", repeat).put("shuffle", shuffle.name)
         .put("original", JSONArray(original)).put("wave", wave).put("playing", playing).put("speed", speed)
 
@@ -31,8 +31,7 @@ data class SavedQueue(
             require(a.length() in 1..20_000)
             val tracks = (0 until a.length()).map { i -> a.getJSONObject(i).let { t ->
                 val id = t.getLong("id"); require(id > 0)
-                Track(id, t.optString("title"), t.optString("artist"), t.optLong("duration").coerceAtLeast(0),
-                    t.optString("art").takeIf { it.isNotEmpty() && it != "null" }, t.optLong("artistId"), t.optString("words"))
+                trackFromWire(t).copy(durationMs=t.optLong("duration").coerceAtLeast(0))
             } }
             val index = j.optInt("index").coerceIn(tracks.indices)
             val duration = tracks[index].durationMs
@@ -50,17 +49,19 @@ object PlaybackItems {
     fun track(item: MediaItem?): Track? = item?.let {
         val m = it.mediaMetadata
         Track(it.mediaId.toLongOrNull() ?: return null, m.title?.toString().orEmpty(), m.artist?.toString().orEmpty(),
-            m.extras?.getLong("dur") ?: 0, m.artworkUri?.toString(), m.extras?.getLong("artistId") ?: 0, m.extras?.getString("words").orEmpty())
+            m.extras?.getLong("dur") ?: 0, m.artworkUri?.toString(), m.extras?.getLong("artistId") ?: 0, m.extras?.getString("words").orEmpty(),
+            m.extras?.getString("origin"),m.extras?.getString("quality"),m.extras?.getString("permalink"),m.extras?.getString("genre"))
     }
 
     fun item(t: Track): MediaItem {
+        TrackSources.remember(t)
         val local = Downloads.localFile(t.id)
         return MediaItem.Builder().setMediaId(t.id.toString())
-            .setUri(if (local != null) Uri.fromFile(local) else Uri.parse("scdesk://${t.id}"))
-            .setMimeType(if (local != null) Downloads.mimeOf(local) else MimeTypes.APPLICATION_M3U8)
+            .setUri(if (local != null) Uri.fromFile(local) else Uri.parse("scdesk://${t.id}").buildUpon().apply { t.origin?.let { appendQueryParameter("origin",it) } }.build())
+            .setMimeType(if (local != null) Downloads.mimeOf(local) else if(TrackSources.external(t.id)) null else MimeTypes.APPLICATION_M3U8)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist)
                 .setArtworkUri(t.artwork?.let(Uri::parse))
-                .setExtras(Bundle().apply { putLong("dur", t.durationMs); putLong("artistId", t.artistId); putString("words", t.words) }).build()).build()
+                .setExtras(Bundle().apply { putLong("dur", t.durationMs); putLong("artistId", t.artistId); putString("words", t.words);putString("origin",t.origin);putString("quality",t.quality);putString("permalink",t.permalink);putString("genre",t.genre) }).build()).build()
     }
 }
 

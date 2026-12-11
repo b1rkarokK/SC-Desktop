@@ -22,6 +22,7 @@ import { initPreview } from './ui/preview';
 import { openPalette } from './ui/palette';
 import { initRoomEvents } from './ui/views/rooms';
 import { currentLang, T } from './ui/i18n';
+import { playbackErrors } from './ui/playback_error';
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -32,6 +33,7 @@ async function boot(): Promise<void> {
   if (prefs().lang !== currentLang()) updatePrefs((p) => (p.lang = currentLang()));
 
   new TitleBar($('titlebar'));
+  $('player').append(playbackErrors.el);
   const fullscreen = new Fullscreen();
   document.body.append(fullscreen.el);
   const eq = new EqPopover();
@@ -52,9 +54,10 @@ async function boot(): Promise<void> {
       clock.reset(0);
       lyricsData.setTrack(e.payload);
     }),
+    listen<Track>('catalog:quality', e => store.updateTrack(e.payload)),
     listen<number>('player:seek', (e) => clock.reset(e.payload)),
     listen<{ id: number; ms: number }>('player:lyrics-shift', (e) => lyricsData.setShift(e.payload.id, e.payload.ms)),
-    listen<AppErrorPayload>('player:error', (e) => toast(e.payload.message, 'error')),
+    listen<AppErrorPayload>('player:error', (e) => playbackErrors.show(e.payload)),
     listen<number>('likes:progress', (e) => main.library.setProgress(e.payload)),
     listen<number>('likes:changed', () => {
       void store.reloadSets();

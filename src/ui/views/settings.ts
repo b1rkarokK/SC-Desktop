@@ -15,6 +15,7 @@ import { mb } from './profile';
 import { currentLang, setLang, T, type Lang } from '../i18n';
 import qrcode from 'qrcode-generator';
 import { WaveSettingsPanel } from './wave_settings';
+import { SoundSettingsPanel } from './sound_settings';
 import { HOTKEY_ACTIONS, hotkeys, recorder, resetCombos, setInGames, setMiniClickSecs } from '../hotkeys';
 
 function toggle(on: boolean, onChange: (v: boolean) => void): HTMLButtonElement {
@@ -54,6 +55,7 @@ function faq(title: string, items: [string, string][]): HTMLElement {
 }
 
 export class SettingsView implements View {
+  openCategory: (id:string)=>void=()=>{};
   el: HTMLElement;
   private cfg: AppConfig | null = null;
   private account = h('div');
@@ -85,6 +87,7 @@ export class SettingsView implements View {
       ['look', T('Внешний вид'), [this.themeBox, this.langBox]],
       ['keys', T('Клавиши'), [this.hotkeysBox]],
       ['wave', T('Моя волна'), [this.wavePanel.el]],
+      ['sound', T('Звук'), [new SoundSettingsPanel().el]],
       ['lyrics', T('Тексты'), [this.lyricsBox]],
       ['net', T('Сеть'), [this.netBox]],
       ['apps', T('Интеграции'), [this.phoneBox, this.discordBox]],
@@ -123,6 +126,7 @@ export class SettingsView implements View {
       pages.set(id, page);
       panes.append(page);
     }
+    this.openCategory=open;
     open(buttons.has(saved) ? saved : 'account');
     this.el = h('section', { class: 'view' }, viewHead(T('Настройки')), h('div', { class: 'set-layout' }, nav, panes));
     store.on('auth', () => this.renderAccount());

@@ -17,6 +17,10 @@ pub struct TrackDto {
     pub artwork_url: Option<String>,
     pub permalink_url: Option<String>,
     pub genre: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub origin: Option<crate::catalog_core::Origin>,
+    #[serde(default)]
+    pub quality: Option<crate::audio_quality::Quality>,
 }
 
 impl From<&ScTrack> for TrackDto {
@@ -31,7 +35,17 @@ impl From<&ScTrack> for TrackDto {
             artwork_url: t.artwork().map(str::to_owned),
             permalink_url: t.permalink_url.clone(),
             genre: t.genre.clone().filter(|g| !g.trim().is_empty()),
+            origin: None,
+            quality: None,
         }
+    }
+}
+
+impl From<&crate::catalog_core::Track> for TrackDto {
+    fn from(t:&crate::catalog_core::Track)->Self {
+        Self{id:t.id,title:t.title.clone(),artist:t.artist.clone(),user_id:t.user_id,duration_ms:t.duration_ms,
+            artwork_url:t.artwork_url.clone(),permalink_url:Some(t.permalink_url.clone()),genre:t.genre.clone(),
+            origin:Some(crate::catalog_core::Origin{reference:t.source.clone(),capabilities:t.capabilities.clone(),license_url:t.license_url.clone()}),quality:None}
     }
 }
 

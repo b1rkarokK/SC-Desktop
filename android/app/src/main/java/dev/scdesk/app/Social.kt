@@ -41,7 +41,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A track the computer sent: {id, title, artist, dur, art}. */
-internal fun trackOf(j: JSONObject) = Track(j.optLong("id"), j.optString("title"), j.optString("artist"), j.optLong("dur"), j.optString("art").takeIf { it.isNotEmpty() && it != "null" })
+internal fun trackOf(j: JSONObject) = trackFromWire(j)
 
 private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 

@@ -131,7 +131,7 @@ pub fn pair_url(chan: &str, key: &Key, take: bool) -> String {
 }
 
 fn track_json(t: &TrackDto) -> Value {
-    json!({ "id": t.id, "title": t.title, "artist": t.artist, "dur": t.duration_ms, "art": t.artwork_url })
+    json!({ "id": t.id, "title": t.title, "artist": t.artist, "dur": t.duration_ms, "art": t.artwork_url,"user_id":t.user_id,"origin":t.origin,"quality":t.quality,"genre":t.genre,"permalink":t.permalink_url })
 }
 
 impl Devices {
@@ -489,7 +489,7 @@ impl Devices {
                 // only the number of a track matters for a like: the card is fetched when the computer has none
                 let tracks: Vec<TrackDto> = ids
                     .iter()
-                    .map(|&id| TrackDto { id, title: String::new(), artist: String::new(), user_id: 0, duration_ms: 0, artwork_url: None, permalink_url: None, genre: None })
+                    .map(|&id| TrackDto { id, title: String::new(), artist: String::new(), user_id: 0, duration_ms: 0, artwork_url: None, permalink_url: None, genre: None, origin: None, quality: None })
                     .collect();
                 json!(c::likes_many(app.clone(), app.state(), tracks).await?)
             }
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn a_track_goes_over_as_a_small_json() {
-        let t = TrackDto { id: 7, title: "T".into(), artist: "A".into(), user_id: 1, duration_ms: 1000, artwork_url: None, permalink_url: None, genre: None };
+        let t = TrackDto { id: 7, title: "T".into(), artist: "A".into(), user_id: 1, duration_ms: 1000, artwork_url: None, permalink_url: None, genre: None, origin: None, quality: None };
         let v = track_json(&t);
         assert_eq!(v["id"], 7);
         assert_eq!(v["dur"], 1000);
@@ -1150,11 +1150,11 @@ fn tracks_from(args: &Value) -> Vec<TrackDto> {
                         id: t["id"].as_u64()?,
                         title: t["title"].as_str().unwrap_or("").to_owned(),
                         artist: t["artist"].as_str().unwrap_or("").to_owned(),
-                        user_id: 0,
+                        user_id: t["user_id"].as_u64().unwrap_or(0),
                         duration_ms: t["dur"].as_u64().unwrap_or(0),
                         artwork_url: t["art"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
-                        permalink_url: None,
-                        genre: None,
+                        permalink_url: t["permalink"].as_str().map(str::to_owned),
+                        genre: t["genre"].as_str().map(str::to_owned), origin: serde_json::from_value(t["origin"].clone()).ok(), quality: serde_json::from_value(t["quality"].clone()).ok(),
                     })
                 })
                 .collect()

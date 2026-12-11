@@ -413,6 +413,12 @@ pub fn likes_many_stop() {
 
 async fn like_one(app: &AppHandle, state: &AppState, track: TrackDto, liked: bool) -> Cmd<()> {
     let app = app.clone();
+    if crate::catalog_core::is_external(track.id) {
+        if state.db.catalog_track(track.id).await?.is_none() {return Err(AppError::NotFound);}
+        if liked {state.db.like_add(track.id).await?;}else{state.db.like_remove(track.id).await?;}
+        let _=app.emit("like:set",serde_json::json!({"id":track.id,"liked":liked}));
+        return Ok(());
+    }
     if liked {
         if state.db.tracks_by_ids(vec![track.id]).await?.is_empty() {
             // a private or just uploaded track of your own may not open by id: the like still goes to SoundCloud
@@ -1060,6 +1066,7 @@ fn apply_pending_follows(list: &mut Vec<UserDto>, pending: &[(UserDto, bool)]) {
 /// if SoundCloud refuses for now.
 #[tauri::command]
 pub async fn follow_set(app: AppHandle, state: State<'_, AppState>, user: UserDto, follow: bool) -> Cmd<()> {
+    if crate::catalog_core::is_external_artist(user.id) {return Err(AppError::Config("Подписка SoundCloud недоступна для автора другого источника".into()));}
     // keep the cached "Артисты" tab in sync without a refetch
     let mut list = state.db.kv_get::<Vec<UserDto>>("lib:artists").await?.map(|(v, _)| v).unwrap_or_default();
     apply_pending_follows(&mut list, &[(user.clone(), follow)]);
@@ -1170,36 +1177,6 @@ pub async fn history_playlists(state: State<'_, AppState>, limit: u32) -> Cmd<Ve
 // ---------------------------------------------------------------- search
 
 #[tauri::command]
-pub async fn search_tracks(state: State<'_, AppState>, query: String, offset: u32) -> Cmd<SearchPage> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Ok(SearchPage { tracks: Vec::new(), next_offset: None });
-    }
-    let (tracks, next_offset) = state.sc()?.search_tracks(query, offset).await?;
-    let dtos = tracks.iter().map(TrackDto::from).collect();
-    state.db.upsert_tracks(tracks).await?;
-    Ok(SearchPage { tracks: dtos, next_offset })
-}
-
-#[tauri::command]
-pub async fn search_all(state: State<'_, AppState>, query: String) -> Cmd<SearchAll> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Ok(SearchAll { users: vec![], tracks: vec![], playlists: vec![] });
-    }
-    let sc = state.sc()?;
-    let (users, tracks, playlists) = futures::join!(sc.search_users(q, 6), sc.search_tracks(q, 0), sc.search_playlists(q, 6));
-    let (tracks, _) = tracks?;
-    let dtos = tracks.iter().map(TrackDto::from).collect();
-    state.db.upsert_tracks(tracks).await?;
-    Ok(SearchAll {
-        users: users.unwrap_or_default().iter().map(UserDto::from).collect(),
-        tracks: dtos,
-        playlists: playlists.unwrap_or_default().iter().map(PlaylistDto::from).collect(),
-    })
-}
-
-#[tauri::command]
 pub async fn search_users(state: State<'_, AppState>, query: String) -> Cmd<Vec<UserDto>> {
     Ok(state.sc()?.search_users(query.trim(), 50).await?.iter().map(UserDto::from).collect())
 }
@@ -1213,6 +1190,11 @@ pub async fn search_playlists(state: State<'_, AppState>, query: String) -> Cmd<
 
 #[tauri::command]
 pub async fn track_page(state: State<'_, AppState>, id: u64) -> Cmd<TrackPage> {
+    if crate::catalog_core::is_external(id) {
+        let (track,_)=crate::catalog::resolve(&state,id).await?;
+        let related=crate::catalog::search(&state,track.genre.as_deref().unwrap_or(&track.artist),0).await?.0.into_iter().filter(|t|t.id!=id).take(20).collect();
+        return Ok(TrackPage{track:state.db.track_dto(id).await?.ok_or(AppError::NotFound)?,tags:vec![],year:None,plays:None,likes:None,related});
+    }
     let sc = state.sc()?;
     let (track, related) = futures::join!(sc.track(id), sc.related(id));
     let track = track?;
@@ -1233,11 +1215,23 @@ pub async fn track_page(state: State<'_, AppState>, id: u64) -> Cmd<TrackPage> {
 
 #[tauri::command]
 pub async fn artist_get(state: State<'_, AppState>, id: u64) -> Cmd<UserDto> {
+    if crate::catalog_core::is_external_artist(id) {
+        let tracks=state.db.catalog_tracks().await?;
+        let t=tracks.iter().find(|t|t.user_id==id).ok_or(AppError::NotFound)?;
+        return Ok(UserDto{id,username:t.artist.clone(),avatar_url:None,followers_count:None,track_count:None,city:None,permalink_url:None});
+    }
     Ok(UserDto::from(&state.sc()?.user(id).await?))
 }
 
 #[tauri::command]
 pub async fn artist_section(state: State<'_, AppState>, id: u64, section: String) -> Cmd<ArtistSection> {
+    if crate::catalog_core::is_external_artist(id) {
+        let tracks=state.db.catalog_tracks().await?;
+        let seed=tracks.iter().find(|t|t.user_id==id).ok_or(AppError::NotFound)?;
+        let mut found=crate::catalog::search(&state,&seed.artist,0).await?.0;
+        found.retain(|t|t.user_id==id);
+        return Ok(ArtistSection{tracks:found,playlists:vec![]});
+    }
     Ok(match state.sc()?.user_section(id, &section).await? {
         UserSection::Tracks(t) => {
             let dtos = t.iter().map(TrackDto::from).collect();

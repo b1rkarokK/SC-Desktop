@@ -105,7 +105,9 @@ fn file_name(t: &TrackDto, ext: &str) -> String {
 }
 
 fn extension(data: &[u8]) -> &'static str {
-    if data.starts_with(b"OggS") {
+    if data.starts_with(b"fLaC") {"flac"}
+    else if data.starts_with(b"RIFF") && data.get(8..12)==Some(b"WAVE") {"wav"}
+    else if data.starts_with(b"OggS") {
         "ogg"
     } else if data.len() > 1 && data[0] == 0xff && data[1] & 0xf6 == 0xf0 {
         "aac"
@@ -117,6 +119,10 @@ fn extension(data: &[u8]) -> &'static str {
 }
 
 pub async fn download(app: &AppHandle, state: &AppState, track: TrackDto) -> AppResult<Download> {
+    if crate::catalog_core::is_external(track.id) {
+        let (track,bytes)=crate::catalog::audio(state,track.id,true).await?;
+        return store(app,state,track,&bytes).await;
+    }
     let sc = state.sc()?;
     let full = sc.track(track.id).await?;
     let data = match Box::pin(sc.download_audio(&full)).await {
@@ -205,6 +211,7 @@ pub fn offline_likes_on(state: &AppState) -> bool {
 /// A liked track that just played is kept from the audio already downloaded for playing: no extra traffic.
 pub async fn keep_if_liked(app: &AppHandle, track: &TrackDto, data: &[u8]) {
     let state = app.state::<AppState>();
+    if crate::catalog_core::is_external(track.id) && !state.db.catalog_track(track.id).await.ok().flatten().is_some_and(|t|t.capabilities.download_original) {return;}
     if !offline_likes_on(&state) || file_of(&state, track.id).await.is_some() {
         return;
     }
@@ -307,7 +314,7 @@ mod tests {
             duration_ms: 0,
             artwork_url: None,
             permalink_url: None,
-            genre: None,
+            genre: None, origin: None, quality: None,
         }
     }
 

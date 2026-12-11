@@ -118,6 +118,7 @@ export class MainWindow {
   }
 
   private render(r: Route): void {
+    if (this.search.el.isConnected) this.search.hide();
     const section = router.section;
     for (const [id, tab] of this.tabs) {
       tab.classList.toggle('is-active', id === section);
@@ -155,6 +156,7 @@ export class MainWindow {
         break;
       case 'settings':
         view = this.settings;
+        if(r.category) this.settings.openCategory(r.category);
         break;
       case 'profile':
         this.center.replaceChildren(this.profile.el);

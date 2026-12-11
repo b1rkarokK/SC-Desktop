@@ -251,6 +251,10 @@ impl SoundCloud {
     }
 
     fn api_url(&self, path: &str, query: &[(&str, String)]) -> AppResult<Url> {
+        let foreign=|s:&str|s.parse::<u64>().is_ok_and(|id|crate::catalog_core::is_external(id)||crate::catalog_core::is_external_artist(id)||crate::local::is_local(id));
+        if path.split('/').any(foreign) || query.iter().any(|(key,value)|["ids","track_ids","user_ids"].contains(key)&&value.split(',').any(foreign)) {
+            return Err(AppError::Config("Это трек другого источника; действие SoundCloud для него недоступно".into()));
+        }
         let mut url = Url::parse(&format!("{API_BASE}{path}"))?;
         {
             let mut q = url.query_pairs_mut();
@@ -396,6 +400,7 @@ impl SoundCloud {
 
     /// Replaces a playlist's track list (PUT with `{"playlist":{"tracks":[…]}}`).
     pub fn playlist_tracks_request(&self, playlist_id: u64, tracks: &[u64]) -> AppResult<(&'static str, Url, String)> {
+        if tracks.iter().any(|id|crate::catalog_core::is_external(*id)||crate::catalog_core::is_external_artist(*id)) {return Err(AppError::UnsupportedStream("Треки этого источника нельзя добавлять в плейлист SoundCloud".into()));}
         let url = self.api_url(&format!("/playlists/{playlist_id}"), &[])?;
         let body = serde_json::json!({ "playlist": { "tracks": tracks } }).to_string();
         Ok(("PUT", url, body))
@@ -408,6 +413,7 @@ impl SoundCloud {
 
     /// A new private playlist with these tracks.
     pub fn playlist_create_request(&self, title: &str, tracks: &[u64], private: bool) -> AppResult<(&'static str, Url, String)> {
+        if tracks.iter().any(|id|crate::catalog_core::is_external(*id)||crate::catalog_core::is_external_artist(*id)) {return Err(AppError::UnsupportedStream("Треки этого источника нельзя добавлять в плейлист SoundCloud".into()));}
         let url = self.api_url("/playlists", &[])?;
         let sharing = if private { "private" } else { "public" };
         let body = serde_json::json!({ "playlist": { "title": title, "sharing": sharing, "tracks": tracks } }).to_string();
@@ -691,9 +697,13 @@ impl SoundCloud {
         Err(AppError::NotFound)
     }
 
-    /// The first `segments` segments of the track's HLS stream: about half a minute of sound for a few hundred
+    /// A middle window of `segments` HLS segments: about half a minute of sound for a few hundred
     /// KB, enough to hear what the track is like (wave_ear.rs). An error when the track has no HLS stream.
     pub async fn download_clip(&self, track: &ScTrack, segments: usize) -> AppResult<Vec<u8>> {
+        // Persistent cards deliberately omit signed transcoding URLs and authorization.
+        // Always resolve fresh metadata; cached likes otherwise never teach CLAP.
+        let fresh=self.track(track.id).await?;
+        let track=&fresh;
         if track.policy.as_deref() == Some("BLOCK") {
             return Err(AppError::NotFound);
         }
@@ -715,7 +725,7 @@ impl SoundCloud {
         self.fetch_hls_part(playlist_url, None).await
     }
 
-    /// `limit`: only this many segments from the start (about ten seconds each).
+    /// `limit`: a centered window this many segments long (about ten seconds each).
     async fn fetch_hls_part(&self, playlist_url: &str, limit: Option<usize>) -> AppResult<Vec<u8>> {
         let mut base = Url::parse(playlist_url)?;
         let mut text = self.http.get_text(base.as_str(), Profile::Media, None).await?;
@@ -740,7 +750,8 @@ impl SoundCloud {
 
         let http = self.http.clone();
         let wanted = limit.unwrap_or(usize::MAX);
-        let chunks: Vec<Vec<u8>> = futures::stream::iter(playlist.segments.into_iter().take(wanted).map(|seg| {
+        let start=limit.map_or(0,|n|playlist.segments.len().saturating_sub(n)/2);
+        let chunks: Vec<Vec<u8>> = futures::stream::iter(playlist.segments.into_iter().skip(start).take(wanted).map(|seg| {
             let http = http.clone();
             async move { http.get_bytes(seg.as_str(), Profile::Media, None).await }
         }))

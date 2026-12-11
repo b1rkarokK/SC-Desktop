@@ -184,7 +184,7 @@ fun Root(app: App, pairLink: String? = null) {
             // the computer is the one that plays now (picked in «Играть на…»): the song plays there
             playScope.launch {
                 val arr = org.json.JSONArray().also { a ->
-                    list.drop(i).take(100).forEach { t -> a.put(org.json.JSONObject().put("id", t.id).put("title", t.title).put("artist", t.artist).put("dur", t.durationMs).put("art", t.artwork ?: "")) }
+                    list.drop(i).take(100).forEach { t -> a.put(trackWire(t)) }
                 }
                 runCatching { app.link.rpc("play_list", org.json.JSONObject().put("tracks", arr).put("index", 0)) }
                     .onFailure { android.widget.Toast.makeText(ctx, L.t("Не получилось: {0}").replace("{0}", it.message ?: ""), android.widget.Toast.LENGTH_LONG).show() }
@@ -210,7 +210,7 @@ fun Root(app: App, pairLink: String? = null) {
                         val pc = remote?.takeIf { control != null || it.playing }
                         if (pc != null && app.store.linked) {
                             val arr = org.json.JSONArray().also { a ->
-                                batch.take(100).forEach { t -> a.put(org.json.JSONObject().put("id", t.id).put("title", t.title).put("artist", t.artist).put("dur", t.durationMs).put("art", t.artwork ?: "")) }
+                                batch.take(100).forEach { t -> a.put(trackWire(t)) }
                             }
                             runCatching { app.link.rpc("play_list", org.json.JSONObject().put("tracks", arr).put("index", 0)) }
                                 .onSuccess { waveOnPc = true }
@@ -241,7 +241,7 @@ fun Root(app: App, pairLink: String? = null) {
         try {
             val more = withContext(Dispatchers.IO) { app.wave.batch() }
             if (waveOnPc && more.isNotEmpty()) {
-                val arr = org.json.JSONArray().also { a -> more.take(100).forEach { t -> a.put(org.json.JSONObject().put("id", t.id).put("title", t.title).put("artist", t.artist).put("dur", t.durationMs).put("art", t.artwork ?: "")) } }
+                val arr = org.json.JSONArray().also { a -> more.take(100).forEach { t -> a.put(trackWire(t)) } }
                 app.link.rpc("enqueue_list", org.json.JSONObject().put("tracks", arr))
                 waveList.addAll(more)
             }
@@ -430,18 +430,24 @@ internal fun TrackRow(t: Track, current: Boolean, trailing: (@Composable () -> U
 
 @Composable
 private fun SearchTab(app: App, shown: Shown, play: (List<Track>, Int) -> Unit, open: (Opened) -> Unit) {
-    var query by remember { mutableStateOf("") }
+    val memory=app.searchMemory
+    var query by remember { mutableStateOf(memory.query ?: app.store.searchQuery) }
+    var source by remember { mutableStateOf(app.store.searchSource.takeIf { it in listOf("soundcloud","audius","archive") } ?: "soundcloud") }
     // 0 all, 1 tracks, 2 artists, 3 playlists, 4 by the words of a song
-    var kind by remember { mutableStateOf(0) }
-    var tracks by remember { mutableStateOf(listOf<Track>()) }
-    var artists by remember { mutableStateOf(listOf<Artist>()) }
-    var playlists by remember { mutableStateOf(listOf<Card>()) }
-    var lines by remember { mutableStateOf(mapOf<Long, String>()) }
+    var kind by remember { mutableStateOf(memory.kind) }
+    var tracks by remember { mutableStateOf(memory.tracks) }
+    var artists by remember { mutableStateOf(memory.artists) }
+    var playlists by remember { mutableStateOf(memory.playlists) }
+    var lines by remember { mutableStateOf(memory.lines) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose {
+        memory.query=query; memory.kind=kind; memory.tracks=tracks; memory.artists=artists; memory.playlists=playlists; memory.lines=lines
+        app.store.searchQuery=query
+    } }
     var error by remember { mutableStateOf<String?>(null) }
     var recents by remember { mutableStateOf(app.store.recents) }
     val byLyrics = kind == 4
     // a little after the last letter, not on every one
-    LaunchedEffect(query, kind) {
+    LaunchedEffect(query, kind, source) {
         val q = query.trim()
         val searchKind = kind
         error = null
@@ -474,13 +480,15 @@ private fun SearchTab(app: App, shown: Shown, play: (List<Track>, Int) -> Unit, 
                 }
             } else coroutineScope {
                 val trackResults = async(Dispatchers.IO) {
-                    if (searchKind == 0 || searchKind == 1) app.api.search(q) else emptyList()
+                    if (searchKind == 0 || searchKind == 1) {
+                        if(source=="soundcloud") app.api.search(q) else CatalogApi.search(q,provider=source)
+                    } else emptyList()
                 }
                 val artistResults = async(Dispatchers.IO) {
-                    if (searchKind == 0 || searchKind == 2) runCatching { app.api.searchUsers(q) }.getOrDefault(emptyList()) else emptyList()
+                    if (source=="soundcloud" && (searchKind == 0 || searchKind == 2)) runCatching { app.api.searchUsers(q) }.getOrDefault(emptyList()) else emptyList()
                 }
                 val playlistResults = async(Dispatchers.IO) {
-                    if (searchKind == 0 || searchKind == 3) runCatching { app.api.searchPlaylists(q) }.getOrDefault(emptyList()) else emptyList()
+                    if (source=="soundcloud" && (searchKind == 0 || searchKind == 3)) runCatching { app.api.searchPlaylists(q) }.getOrDefault(emptyList()) else emptyList()
                 }
                 tracks = trackResults.await()
                 artists = artistResults.await()
@@ -507,7 +515,10 @@ private fun SearchTab(app: App, shown: Shown, play: (List<Track>, Int) -> Unit, 
             if (query.isNotEmpty()) Box(Modifier.size(28.dp).pressable { query = "" }, contentAlignment = Alignment.Center) { SIcon("close", C.muted) }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Всё", "Треки", "Артисты", "Плейлисты", "По тексту").forEachIndexed { i, l -> Chip(l, kind == i) { kind = i } }
+            listOf("soundcloud" to "SoundCloud","audius" to "Audius","archive" to "Internet Archive").forEach { (key,title) -> Chip(title,source==key) { source=key; app.store.searchSource=key; if(key!="soundcloud" && kind>1) kind=1 } }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Всё", "Треки", "Артисты", "Плейлисты", "По тексту").forEachIndexed { i, l -> if(source=="soundcloud" || i<=1) Chip(l, kind == i) { kind = i } }
         }
         error?.let { Text(it, color = C.accent, fontSize = 14.sp, modifier = Modifier.padding(20.dp)) }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {

@@ -97,7 +97,7 @@ class Link(private val app: App) {
             if (!force && s.track == null) return@run
             send(
                 JSONObject().put("t", "st").put("dev", store.deviceId).put("ts", System.currentTimeMillis())
-                    .put("track", s.track?.let { JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("dur", it.durationMs).put("art", it.artwork) })
+                    .put("track", s.track?.let(::trackWire))
                     .put("pos", c.currentPosition).put("playing", s.playing).put("vol", s.volume.toDouble()),
             )
         }
@@ -130,7 +130,7 @@ class Link(private val app: App) {
                 }
             }
             "st" -> {
-                val t = m.optJSONObject("track")?.let { Track(it.optLong("id"), it.optString("title"), it.optString("artist"), it.optLong("dur"), it.optString("art").takeIf { a -> a.isNotEmpty() && a != "null" }) }
+                val t = m.optJSONObject("track")?.let(::trackFromWire)
                 val old = peers.value[from]
                 peers.value = peers.value + (from to Peer(from, old?.name ?: "", old?.kind ?: "pc", now, t, m.optBoolean("playing"), m.optLong("pos"), now, m.optDouble("vol", 1.0).toFloat()))
             }

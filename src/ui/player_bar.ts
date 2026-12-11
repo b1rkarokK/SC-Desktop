@@ -18,10 +18,12 @@ import { openTrack, openTrackArtist } from './router';
 import { Slider } from './slider';
 import { store } from './store';
 import { T } from './i18n';
+import { showQuality } from './audio_quality';
 
 const POLL_MS = 250;
 
 export class PlayerBar {
+  private quality = h('span', { class: 'quality-badge', hidden: true });
   private cover = h('img', { class: 'pb-cover', alt: '', title: T('Открыть страницу трека') });
   private title = h('button', { type: 'button', class: 'pb-title link', dir: 'auto' });
   private artist = h('button', { type: 'button', class: 'pb-artist link', dir: 'auto' });
@@ -142,7 +144,7 @@ export class PlayerBar {
     this.renderLyricsBtn();
 
     host.append(
-      h('div', { class: 'pb-now' }, this.cover, h('div', { class: 'pb-meta' }, this.title, this.artist), this.like, this.dislike),
+      h('div', { class: 'pb-now' }, this.cover, h('div', { class: 'pb-meta' }, h('div',{class:'row-title-line'},this.title,this.quality), this.artist), this.like, this.dislike),
       h(
         'div',
         { class: 'pb-center' },
@@ -200,6 +202,7 @@ export class PlayerBar {
     if (!s) return;
     const t = s.track;
     this.title.textContent = t ? t.title : T('Ничего не играет');
+    showQuality(this.quality,s.widget ? null : t);
     this.title.disabled = !t;
     this.artist.textContent = t ? t.artist : '';
     this.artist.disabled = !t;

@@ -46,6 +46,17 @@ private object Vault {
 class Store(ctx: Context) {
     private val p = ctx.getSharedPreferences("scdesk", Context.MODE_PRIVATE)
 
+    var catalogFavorites: String
+        get() = p.getString("catalog-favorites", "[]") ?: "[]"
+        set(v) = p.edit().putString("catalog-favorites",v).apply()
+
+    var searchQuery: String
+        get() = p.getString("search-query", "") ?: ""
+        set(v) = p.edit().putString("search-query",v.take(500)).apply()
+    var searchSource: String
+        get() = p.getString("search-source", "soundcloud") ?: "soundcloud"
+        set(v) = p.edit().putString("search-source",v).apply()
+
     private fun secret(k: String): String = p.getString(k, null)?.let { Vault.open(it) } ?: ""
     private fun putSecret(k: String, v: String) = p.edit().putString(k, if (v.isEmpty()) "" else Vault.seal(v)).apply()
 

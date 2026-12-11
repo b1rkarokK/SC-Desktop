@@ -19,7 +19,8 @@ const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTM
  */
 const val FALLBACK_CLIENT_ID = "tHVbSbDP4TaoMbPppngv6Tdry83vNbMQ"
 
-data class Track(val id: Long, val title: String, val artist: String, val durationMs: Long, val artwork: String?, val artistId: Long = 0, val words: String = "")
+data class Track(val id: Long, val title: String, val artist: String, val durationMs: Long, val artwork: String?, val artistId: Long = 0, val words: String = "",
+    val origin: String? = null, val quality: String? = null, val permalink: String? = null, val genre: String? = null)
 
 /** A card of the home page: a mix of SoundCloud ("mix", by [urn]) or a playlist (by [id]). */
 data class Card(val kind: String, val id: Long, val urn: String?, val title: String, val subtitle: String, val artwork: String?)
@@ -53,6 +54,8 @@ class ScApi(private val store: Store) {
     }
 
     private fun url(path: String, vararg query: Pair<String, String>): HttpUrl {
+        val reserved: (Long) -> Boolean = { TrackSources.external(it) || TrackSources.artist(it) }
+        if(path.split('/').mapNotNull { it.toLongOrNull() }.any(reserved) || query.any { (k,v) -> k=="ids" && v.split(',').mapNotNull { it.toLongOrNull() }.any(reserved) }) throw IOException("Этот источник не поддерживает операции SoundCloud")
         val b = (base + path).toHttpUrl().newBuilder()
         for ((k, v) in query) b.addQueryParameter(k, v)
         b.addQueryParameter("client_id", clientId())
@@ -112,7 +115,13 @@ class ScApi(private val store: Store) {
         forget()
     }
 
-    fun likeTrack(id: Long, on: Boolean) = write(if (on) "PUT" else "DELETE", "/users/${store.userId}/track_likes/$id")
+    @Synchronized fun likeTrack(id: Long, on: Boolean) {
+        if(!TrackSources.external(id)) { write(if (on) "PUT" else "DELETE", "/users/${store.userId}/track_likes/$id"); return }
+        val tracks=catalogFavorites().filter { it.id!=id }.toMutableList()
+        if(on) tracks.add(0,TrackSources.get(id) ?: throw IOException("Откройте трек заново, чтобы сохранить источник"))
+        store.catalogFavorites=JSONArray().also { a -> tracks.take(5000).forEach { a.put(trackWire(it)) } }.toString()
+    }
+    fun catalogFavorites(): List<Track> = runCatching { val a=JSONArray(store.catalogFavorites); (0 until minOf(a.length(),5000)).map { trackFromWire(a.getJSONObject(it)) } }.getOrDefault(emptyList())
     fun followUser(id: Long, on: Boolean) = write(if (on) "PUT" else "DELETE", "/me/followings/$id")
     fun deletePlaylist(id: Long) = write("DELETE", "/playlists/$id")
 
@@ -129,7 +138,8 @@ class ScApi(private val store: Store) {
         return (0 until a.length()).map { a.getJSONObject(it).getLong("id") }
     }
 
-    private fun tracksBody(ids: List<Long>) = JSONObject().put("playlist", JSONObject().put("tracks", JSONArray(ids))).toString()
+    private fun requireSoundCloud(ids: List<Long>) { if(ids.any { TrackSources.external(it) || TrackSources.artist(it) }) throw IOException("Треки этого источника нельзя добавлять в плейлист SoundCloud") }
+    private fun tracksBody(ids: List<Long>): String { requireSoundCloud(ids); return JSONObject().put("playlist", JSONObject().put("tracks", JSONArray(ids))).toString() }
 
     fun addToPlaylist(playlist: Long, track: Long) {
         val ids = playlistTrackIds(playlist)
@@ -142,11 +152,15 @@ class ScApi(private val store: Store) {
     fun removeFromPlaylist(playlist: Long, track: Long) = write("PUT", "/playlists/$playlist", tracksBody(playlistTrackIds(playlist).filter { it != track }))
 
     /** A new private playlist with these tracks (up to 500 go into one). */
-    fun createPlaylistWith(title: String, ids: List<Long>) =
+    fun createPlaylistWith(title: String, ids: List<Long>) {
+        requireSoundCloud(ids)
         write("POST", "/playlists", JSONObject().put("playlist", JSONObject().put("title", title).put("sharing", "private").put("tracks", JSONArray(ids))).toString())
+    }
 
-    fun createPlaylist(title: String, firstTrack: Long?) =
+    fun createPlaylist(title: String, firstTrack: Long?) {
+        requireSoundCloud(listOfNotNull(firstTrack))
         write("POST", "/playlists", JSONObject().put("playlist", JSONObject().put("title", title).put("sharing", "private").put("tracks", JSONArray(listOfNotNull(firstTrack)))).toString())
+    }
 
     /** forgets what was kept (a new account, or the user pulls to refresh) */
     fun forget() = seen.clear()
@@ -179,7 +193,7 @@ class ScApi(private val store: Store) {
 
     /** The account of a login token: its id and name (the sign-in here has only the token). */
     /** The address of the track's page on SoundCloud (blocking: the network); null when it has none. */
-    fun permalink(id: Long): String? = runCatching { JSONObject(getText(url("/tracks/$id"))).optString("permalink_url").takeIf { it.startsWith("https://") } }.getOrNull()
+    fun permalink(id: Long): String? = if(TrackSources.external(id)) TrackSources.get(id)?.permalink else runCatching { JSONObject(getText(url("/tracks/$id"))).optString("permalink_url").takeIf { it.startsWith("https://") } }.getOrNull()
 
     /** What SoundCloud tells about the track: plays, likes, genre, date, text (blocking); null when it does not answer. */
     fun trackInfo(id: Long): JSONObject? = runCatching { JSONObject(getText(url("/tracks/$id"))) }.getOrNull()
@@ -207,14 +221,16 @@ class ScApi(private val store: Store) {
 
     /** The liked tracks, newest first: a page and the address of the next one. */
     fun likes(next: String? = null, limit: Int = 50): Pair<List<Track>, String?> {
+        val local=if(next==null) catalogFavorites() else emptyList()
+        if(store.userId==0L && next==null) return local to null
         val u = if (next != null) next.toHttpUrl().newBuilder().apply {
             if (next.toHttpUrl().queryParameter("client_id") == null) addQueryParameter("client_id", store.clientId)
         }.build() else url("/users/${store.userId}/track_likes", "limit" to limit.toString(), "linked_partitioning" to "1")
-        val j = JSONObject(getText(u))
+        val j = try { JSONObject(getText(u)) } catch(e: Exception) { if(local.isNotEmpty()) return local to null; throw e }
         val items = j.optJSONArray("collection") ?: JSONArray()
         val out = ArrayList<Track>()
         for (i in 0 until items.length()) items.getJSONObject(i).optJSONObject("track")?.let { toTrack(it)?.let(out::add) }
-        return out to j.optString("next_href").takeIf { it.isNotEmpty() && it != "null" && out.isNotEmpty() }
+        return (local+out).distinctBy { it.id } to j.optString("next_href").takeIf { it.isNotEmpty() && it != "null" && out.isNotEmpty() }
     }
 
     /** The whole JSON of the tracks a search finds (for matching a song to its upload). */
@@ -398,12 +414,14 @@ class ScApi(private val store: Store) {
 
     /** The uploads of an artist. */
     fun artistTracks(id: Long): List<Track> {
+        if(TrackSources.artist(id)) return (catalogFavorites()+TrackSources.all()).filter { it.artistId==id }.distinctBy { it.id }
         val items = JSONObject(getText(url("/users/$id/tracks", "limit" to "50"))).optJSONArray("collection") ?: return emptyList()
         return (0 until items.length()).mapNotNull { toTrack(items.getJSONObject(it)) }
     }
 
     /** What SoundCloud finds related to a track: the candidates of the wave. */
     fun related(trackId: Long): List<Track> {
+        if(TrackSources.external(trackId)) { val t=TrackSources.get(trackId) ?: return emptyList(); return CatalogApi.search(t.genre ?: t.artist).filter { it.id!=trackId } }
         val items = JSONObject(getText(url("/tracks/$trackId/related", "limit" to "50"))).optJSONArray("collection") ?: return emptyList()
         return (0 until items.length()).mapNotNull { toTrack(items.getJSONObject(it)) }
     }
@@ -411,7 +429,8 @@ class ScApi(private val store: Store) {
     /** The tracks by their ids, in the order of the ids (fifty at a time). */
     fun tracksByIds(ids: List<Long>): List<Track> {
         val found = HashMap<Long, Track>()
-        for (chunk in ids.chunked(50)) {
+        for(id in ids.filter(TrackSources::external)) TrackSources.get(id)?.let { found[id]=it }
+        for (chunk in ids.filterNot(TrackSources::external).chunked(50)) {
             val arr = JSONArray(getText(url("/tracks", "ids" to chunk.joinToString(","))))
             for (i in 0 until arr.length()) toTrack(arr.getJSONObject(i))?.let { found[it.id] = it }
         }
@@ -427,6 +446,7 @@ class ScApi(private val store: Store) {
 
     /** The HLS playlist address of a track, signed, good for a few minutes. */
     fun hlsUrl(id: Long): String {
+        if(TrackSources.external(id)) return CatalogApi.resolve(TrackSources.get(id) ?: catalogFavorites().firstOrNull { it.id==id } ?: throw IOException("Нет источника трека: откройте его заново")).url
         streams[id]?.let { (u, at) -> if (System.currentTimeMillis() - at < 4 * 60_000) return u }
         val u = resolveHls(id)
         if (streams.size > 40) streams.clear()

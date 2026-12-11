@@ -1,15 +1,15 @@
 //! «Слух» of the wave: what a candidate sounds like, learned BEFORE it is played. The taste model already takes six
 //! coarse numbers about a track's sound (audio_feat.rs), but only for tracks that were played, so a brand-new song
 //! was judged by its name and tags alone. Here the runners-up of a batch (good candidates that were not chosen this
-//! time) are listened to in the background: the first ~30 seconds, a few hundred KB, decoded in a fraction of a
+//! time) are listened to in the background: ~30 seconds around the middle, a few hundred KB, decoded in a fraction of a
 //! second. The numbers are kept, and the next batches judge those songs by ear as well.
 //!
 //! It is meant to cost almost nothing: a few clips per batch, at most a dozen an hour, one at a time, on a thread
-//! of the lowest priority, never while a game is in front or the microphone is in use, a track that failed once is
-//! not tried again, and nothing is asked of the user.
+//! of the lowest priority, never while a game is in front or the microphone is in use. Transient failures may retry
+//! after five minutes. Already downloaded playback bytes can teach the same model without another network request.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -19,7 +19,7 @@ use std::{
 
 use crate::{api::soundcloud::{ScTrack, SoundCloud}, db::cache::Db};
 
-/// HLS segments are about ten seconds: three of them are the first half-minute
+/// HLS segments are about ten seconds: three of them cover a representative half-minute.
 const SEGMENTS: usize = 3;
 /// clips in one run, and in any hour
 const PER_RUN: usize = 8;
@@ -32,7 +32,7 @@ const BREATH: Duration = Duration::from_millis(1500);
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static DONE: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
-static FAILED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+static FAILED: Mutex<Option<HashMap<u64,Instant>>> = Mutex::new(None);
 
 struct RunningGuard;
 impl Drop for RunningGuard { fn drop(&mut self) { RUNNING.store(false, Ordering::SeqCst); } }
@@ -50,19 +50,54 @@ fn allow(window: &mut VecDeque<Instant>, now: Instant, per_hour: usize) -> bool 
 }
 
 fn failed_before(id: u64) -> bool {
-    FAILED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).contains(&id)
+    let mut failed=FAILED.lock().unwrap_or_else(|e|e.into_inner());
+    let failed=failed.get_or_insert_with(HashMap::new);
+    failed.retain(|_,at|at.elapsed()<Duration::from_secs(300));
+    failed.contains_key(&id)
 }
 
 fn remember_failure(id: u64) {
     let mut f = FAILED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = f.get_or_insert_with(HashSet::new);
+    let set = f.get_or_insert_with(HashMap::new);
     if set.len() > 5000 {
         set.clear();
     }
-    set.insert(id);
+    set.insert(id,Instant::now());
 }
 
 pub fn clear_failures() { *FAILED.lock().unwrap_or_else(|p|p.into_inner()) = None; }
+
+/// Also learn offline, local and public-catalog tracks from bytes the player already has.
+/// Share the worker and hourly budget with network pre-analysis; never delay playback.
+pub fn learn_cached(db: Db, id: u64, bytes: Arc<Vec<u8>>, settings: crate::wave_ai::WaveSettings, ai: Arc<crate::wave_ai::WaveAi>) {
+    if !settings.background || settings.model == "basic" || !ai.ready(&settings.model) || crate::autopause::busy() { return; }
+    let epoch = ai.generation.load(Ordering::SeqCst);
+    let key = crate::wave_ai::cache_key(&settings.model);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if crate::autopause::busy() || ai.generation.load(Ordering::SeqCst) != epoch { return; }
+        // A DB failure must not trigger repeated expensive model loads.
+        if !matches!(db.wave_embedding_has(key.clone(), id).await, Ok(false)) { return; }
+        if RUNNING.swap(true, Ordering::SeqCst) { return; }
+        let _running = RunningGuard;
+        if !allow(&mut DONE.lock().unwrap_or_else(|p|p.into_inner()), Instant::now(), settings.clips_per_hour) { return; }
+        let (dir,model) = (ai.dir.clone(),settings.model);
+        let computed = tokio::task::spawn_blocking(move || at_low_priority(|| {
+            let mut engine = crate::clap_audio::Engine::open(&dir,&model)?;
+            engine.compute(&bytes)
+        })).await;
+        match computed {
+            Ok(Ok(vector)) => {
+                let _memory = ai.memory.lock().await;
+                if ai.generation.load(Ordering::SeqCst) == epoch {
+                    let _ = db.wave_embedding_put(key,id,vector).await;
+                    ai.set_error(None);
+                }
+            },
+            _ => tracing::debug!(track=id,"wave CLAP cached audio analysis failed"),
+        }
+    });
+}
 
 /// Runs `f` on this (blocking-pool) thread at the lowest priority, then puts the priority back.
 #[cfg(windows)]

@@ -14,4 +14,8 @@ Explicit A/B comparison uses cached audio, without another media request. It mea
 
 This processing does not recover information lost in a lossy source or make it lossless. Protected tracks played through SoundCloud's web widget use a separate browser audio path and do not inherit the native DSP chain or A/B comparison.
 
+On Windows, the application assigns a common session grouping GUID to its native process and its own WebView descendants on each output endpoint. It also synchronizes session volume and mute every 300 ms, so changing one engine in the Windows mixer updates the other engines, and a newly opened session inherits the established level. The grouping label is SC Desk; how Windows displays grouped rows depends on the mixer version. Playback profiles are isolated. Endpoint master volume and other applications are not changed. Process ancestry and creation times are checked before a session is controlled.
+
+Settings → Sound offers a depth/space preset and a choice between the ordinary public stream and an available original. The preset replaces the EQ curve and reverb amount while retaining playback speed and normalization. File format badges refer to inspected bytes; a new unrecognized stream clears the previous badge, and widget playback does not advertise native file quality.
+
 Validation includes stereo linking, unchanged quiet PCM, finite output, sine-wave shape, true peaks above sample peaks, equal music at different levels, silence trimming and live normalization switching. A separate ignored hardware test opens the actual output at **zero volume** and checks play, seek, pause and resume. It does not change system volume or audio-device defaults.

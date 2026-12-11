@@ -4,7 +4,7 @@
 pub mod audio;
 pub mod eq;
 pub mod fx;
-pub mod decode;
+pub use crate::audio_decode as decode;
 pub mod compare;
 mod widget;
 
@@ -883,7 +883,9 @@ impl Player {
             Some(a) => a,
             None => {
                 let bytes = data.clone();
+                let started = std::time::Instant::now();
                 let a = tauri::async_runtime::spawn_blocking(move || fx::analyse(&bytes)).await.unwrap_or_default();
+                tracing::debug!(track = track_id, ms = started.elapsed().as_millis() as u64, "audio analysis finished");
                 let mut gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
                 if gains.len() > 2000 {
                     gains.clear();
@@ -966,7 +968,8 @@ impl Player {
     }
 
     fn emit_error(&self, err: &AppError) {
-        let _ = self.app.emit("player:error", err);
+        let track_id=self.lock().current().map(|t|t.id);
+        let _ = self.app.emit("player:error", serde_json::json!({"kind":err.kind(),"message":err.to_string(),"track_id":track_id}));
     }
 
     // ------------------------------------------------------------ queue
@@ -1528,6 +1531,7 @@ impl Player {
 
     pub async fn start_wave(self: &Arc<Self>) -> AppResult<usize> {
         let state = self.app.state::<AppState>();
+        state.db.kv_put(crate::catalog_wave::SEED,&0u64).await?;
         state.wave.set_context(None);
         let batch = wave::generate(&state, WAVE_BATCH, &Default::default()).await?;
         let n = batch.len();
@@ -1549,6 +1553,16 @@ impl Player {
         use crate::api::soundcloud::UserSection;
         use rand::seq::SliceRandom;
         let state = self.app.state::<AppState>();
+        if track_id.is_some_and(crate::catalog_core::is_external)||artist_id.is_some_and(crate::catalog_core::is_external_artist) {
+            let id=if let Some(id)=track_id {id}else{state.db.catalog_tracks().await?.iter().find(|t|Some(t.user_id)==artist_id).map(|t|t.id).ok_or(AppError::NotFound)?};
+            let seed=state.db.track_dto(id).await?.ok_or(AppError::NotFound)?;
+            state.wave.set_context(None);
+            state.db.kv_put(crate::catalog_wave::SEED,&id).await?;
+            let mut batch=crate::catalog_wave::generate(&state,WAVE_BATCH,&Default::default(),true).await?;
+            batch.retain(|t|t.id!=id);batch.insert(0,seed);batch.truncate(WAVE_BATCH);
+            let n=batch.len();self.lock().shuffle=false;self.play_queue(batch,0,QueueSource::Wave);return Ok(n);
+        }
+        state.db.kv_put(crate::catalog_wave::SEED,&0u64).await?;
         let sc = state.sc()?;
         let disliked_tracks = state.db.disliked_track_ids().await?;
         let disliked_artists: HashSet<u64> =
@@ -1608,6 +1622,7 @@ impl Player {
     /// playlist, its own tracks mixed in now and then.
     pub async fn start_wave_playlist(self: &Arc<Self>, playlist_id: u64) -> AppResult<usize> {
         let state = self.app.state::<AppState>();
+        state.db.kv_put(crate::catalog_wave::SEED,&0u64).await?;
         let (pl, tracks) = state.sc()?.playlist(playlist_id).await?;
         if tracks.is_empty() {
             return Err(AppError::Other("В плейлисте нет треков".into()));
@@ -1764,7 +1779,7 @@ impl Player {
                 }
                 None => Box::pin(this.fetch_audio(track.id)).await,
             };
-            tracing::debug!(ms = t0.elapsed().as_millis() as u64, ok = result.is_ok(), "track fetched");
+            tracing::debug!(ms = t0.elapsed().as_millis() as u64, track = track.id, ok = result.is_ok(), "track fetched");
             if this.generation.load(Ordering::SeqCst) != generation {
                 return; // user already moved on
             }
@@ -1772,8 +1787,15 @@ impl Player {
                 Ok(fetched) => {
                     match fetched {
                         Fetched::Bytes(data) => {
+                            {
+                                let quality=crate::audio_quality::inspect(&data);
+                                let _=state.db.audio_quality_set(track.id,quality.clone()).await;
+                                let updated={let mut s=this.lock();for t in s.queue.iter_mut().filter(|t|t.id==track.id){t.quality=quality.clone();}s.current().filter(|t|t.id==track.id).cloned()};
+                                if let Some(dto)=updated {let _=this.app.emit("catalog:quality",dto);}
+                            }
                             let data = Arc::new(data);
                             let sound = this.gain_for(track.id, &data).await;
+                            tracing::debug!(track = track.id, ms = t0.elapsed().as_millis() as u64, "audio prepared");
                             if this.generation.load(Ordering::SeqCst) != generation {
                                 return;
                             }
@@ -1800,6 +1822,7 @@ impl Player {
                                 let _ = this.app.emit("player:resumed", serde_json::json!({ "ms": ms }));
                             }
                             let start_ms = if held { 0 } else { resumed.unwrap_or(sound.start_ms) };
+                            crate::wave_ear::learn_cached(state.db.clone(),track.id,data.clone(),state.config.get().wave_ai,state.wave_ai.clone());
                             this.out(AudioCmd::Load { data, generation, gain: sound.gain, duration_ms: track.duration_ms, fade, start_ms, end_ms: sound.end_ms });
                             if held {
                                 this.room_held.store(true, Ordering::SeqCst);
@@ -1922,6 +1945,18 @@ impl Player {
                 Ok(data) => return Ok(Fetched::Bytes(data)),
                 Err(e) => tracing::warn!(error = %e, "downloaded file unreadable, streaming instead"),
             }
+        }
+        if crate::catalog_core::is_external(track_id) {
+            let hint=self.lock().queue.iter().find(|t|t.id==track_id).cloned();
+            if let Some(hint)=hint {crate::catalog::restore_hint(&state,&hint).await?;}
+            let (dto,bytes)=crate::catalog::audio(&state,track_id,false).await?;
+            {
+                let mut s=self.lock();
+                for t in s.queue.iter_mut().filter(|t|t.id==track_id) {*t=dto.clone();}
+            }
+            self.analyse_sound(track_id,&bytes);
+            let _=self.app.emit("catalog:quality",&dto);
+            return Ok(Fetched::Bytes(bytes));
         }
         let Some(second) = state.sc_second() else {
             return Box::pin(self.fetch_audio_with(&state, state.sc()?, track_id, true, true)).await;

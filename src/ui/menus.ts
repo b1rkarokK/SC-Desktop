@@ -30,6 +30,7 @@ function fail(e: unknown): void {
 
 /** `play`: how "Слушать" starts this track in its list context. */
 export function trackMenu(e: MouseEvent, t: Track, play?: () => void): void {
+  if(t.origin || (t.id>=2**48&&t.id<2**49)) return catalogMenu(e,t,play);
   // «Мои файлы»: not on SoundCloud, so only what makes sense for a file
   if (isLocal(t.id)) return localMenu(e, t, play);
   const liked = store.liked.has(t.id);
@@ -74,6 +75,24 @@ export function trackMenu(e: MouseEvent, t: Track, play?: () => void): void {
     items.push({ label: T('Открыть на SoundCloud'), icon: I.external, action: () => void api.openExternal(url) });
   }
   openMenu(e, items);
+}
+
+function catalogMenu(e:MouseEvent,t:Track,play?:()=>void):void {
+  const liked=store.liked.has(t.id),disliked=store.disliked.has(t.id);
+  const items:MenuItem[]=[
+    {label:T('Слушать'),icon:I.play,action:play??(()=>void api.playTracks([t],0).catch(fail))},
+    {label:T('Играть следующим'),icon:I.queueNext,action:()=>void api.enqueue(t,true).catch(fail)},
+    {label:T('В конец очереди'),icon:I.queueEnd,action:()=>void api.enqueue(t,false).catch(fail)},
+    'separator',
+    {label:liked?T('Убрать из лайков'):T('Лайкнуть'),icon:I.heart,on:liked,action:()=>void store.setLiked(t,!liked)},
+    {label:disliked?T('Снова рекомендовать'):T('Не рекомендовать'),icon:I.dislike,on:disliked,action:()=>void store.setDisliked(t,!disliked)},
+    {label:T('Скачать оригинал'),icon:I.download,disabled:!t.origin?.capabilities.download_original,action:()=>void api.download(t).then(()=>toast(T('Добавлено в скачивания. Управление — Профиль → Скачанные.')),fail)},
+    {label:T('Волна по треку'),icon:I.wave,action:()=>void api.waveStartFrom(t.id,null).catch(fail)},
+    {label:T('Перейти к треку'),icon:I.track,action:()=>openTrack(t.id)},
+    {label:T('Перейти к автору'),icon:I.user,action:()=>void openTrackArtist(t)},
+  ];
+  if(t.permalink_url){const url=t.permalink_url;items.push('separator',{label:T('Скопировать ссылку'),icon:I.link,action:()=>void copy(url,T('Ссылка скопирована'))},{label:T('Открыть источник'),icon:I.external,action:()=>void api.openExternal(url)});}
+  openMenu(e,items);
 }
 
 function localMenu(e: MouseEvent, t: Track, play?: () => void): void {

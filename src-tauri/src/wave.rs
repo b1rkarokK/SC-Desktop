@@ -144,7 +144,7 @@ impl WaveState {
         }
     }
 
-    fn session_skips(&self, artist_id: u64) -> u32 {
+    pub(crate) fn session_skips(&self, artist_id: u64) -> u32 {
         self.session.lock().unwrap_or_else(|p| p.into_inner()).skipped_artists.get(&artist_id).copied().unwrap_or(0)
     }
 
@@ -199,7 +199,7 @@ impl WaveState {
     }
 
     /// 1.0 for an artist not heard lately, much less for one of the last batches.
-    fn artist_recency(&self, id: u64) -> f64 {
+    pub(crate) fn artist_recency(&self, id: u64) -> f64 {
         let r = self.recent_artists.lock().unwrap_or_else(|p| p.into_inner());
         recency_penalty(r.iter().position(|&x| x == id))
     }
@@ -447,6 +447,24 @@ pub async fn generate(state: &AppState, batch: usize, exclude: &HashSet<u64>) ->
 }
 
 pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64>, gen: Gen) -> AppResult<Vec<TrackDto>> {
+    if gen.context.is_some() {
+        return generate_soundcloud_with(state,batch,exclude,gen).await;
+    }
+    let seed=state.db.kv_get::<u64>(crate::catalog_wave::SEED).await?.is_some_and(|(id,_)|id!=0);
+    if seed {return crate::catalog_wave::generate(state,batch,exclude,gen.familiar).await;}
+    if state.config.get().ui["waveExternal"].as_bool()==Some(false) {return generate_soundcloud_with(state,batch,exclude,gen).await;}
+    let familiar=gen.familiar;
+    let (sc,catalog)=futures::join!(generate_soundcloud_with(state,batch,exclude,gen),crate::catalog_wave::generate(state,batch,exclude,familiar));
+    let mut catalog=catalog.unwrap_or_default();
+    let mut out=match sc {Ok(v)=>v,Err(_) if !catalog.is_empty()=>vec![],Err(e)=>return Err(e)};
+    let count=if out.is_empty(){batch}else{(batch/4).max(1).min(catalog.len())};
+    catalog.truncate(count);out.truncate(batch.saturating_sub(catalog.len()));
+    for (i,t) in catalog.into_iter().enumerate(){state.wave.reasons.lock().unwrap_or_else(|p|p.into_inner()).insert(t.id,"по вашему вкусу из дополнительного каталога".into());out.insert(((i+1)*3).min(out.len()),t);}
+    state.wave.note_artists(&out.iter().map(|t|t.user_id).collect::<Vec<_>>());
+    Ok(out)
+}
+
+async fn generate_soundcloud_with(state: &AppState, batch: usize, exclude: &HashSet<u64>, gen: Gen) -> AppResult<Vec<TrackDto>> {
     let training_excluded = crate::wave_preferences::excluded_tracks(&state.config.get().ui);
     let mut liked = state.db.liked_full(PROFILE_SIZE).await?;
     let had_likes = !liked.is_empty();
@@ -545,19 +563,12 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
         state.db.wave_embeddings(crate::wave_ai::cache_key(&settings.model)).await.unwrap_or_default()
     } else { HashMap::new() };
     let current_embeddings: HashSet<u64> = embeddings.keys().copied().collect();
-    if settings.model != "basic" && state.wave_ai.ready(&settings.model) {
-        // Same CLAP space: retain previous evidence immediately after a precision switch.
-        // The warmer gradually replaces fallback vectors with the selected variant's output.
-        for id in crate::wave_ai::MODELS.iter().filter(|&&id| id != "basic" && id != settings.model) {
-            if let Ok(previous) = state.db.wave_embeddings(crate::wave_ai::cache_key(id)).await {
-                for (id,v) in previous { embeddings.entry(id).or_insert(v); }
-            }
-        }
-    }
     let positives: Vec<u64> = if ctx_tracks.is_empty() {
         liked.iter().map(|t|t.id).chain(signals.iter().filter(|(_,s)|*s == LISTENED).map(|(t,_)|t.id)).collect()
     } else { ctx_tracks.iter().map(|t|t.id).collect() };
-    let negatives = disliked_full.iter().map(|t|t.id).chain(signals.iter().filter(|(_,s)|*s == SKIPPED).map(|(t,_)|t.id)).collect();
+    if settings.model!="basic"&&state.wave_ai.ready(&settings.model) {embeddings=crate::wave_sound::coherent(&state.db,&settings.model,&positives,embeddings).await;}
+    // An incidental skip of a liked song is not an explicit dislike of its sound.
+    let negatives = disliked_full.iter().map(|t|t.id).chain(signals.iter().filter(|(t,s)|*s == SKIPPED && !liked_ids.contains(&t.id)).map(|(t,_)|t.id)).collect();
     let sound_taste = crate::wave_ai::SoundTaste::new(embeddings, positives, negatives, settings.sound_weight);
     let mut rng = StdRng::from_entropy();
     let mood = gen.mood.map(String::from).unwrap_or_else(|| state.wave.mood());
@@ -952,6 +963,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
         for i in 0..references.len().max(candidates.len()) {
             if let Some(t) = references.get(i) { pool.push(t.clone()); }
             if let Some(t) = candidates.get(i) { pool.push(t.clone()); }
+            if let Some(t) = disliked_full.get(i) { pool.push(t.clone()); }
         }
         if let Ok(sc) = state.sc() {
             crate::wave_ear::warm(sc, state.db.clone(), pool, settings.clone(), state.wave_ai.clone(), &current_embeddings);

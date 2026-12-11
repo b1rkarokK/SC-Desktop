@@ -8,11 +8,10 @@
 
 use std::{
     collections::HashMap,
-    io::Cursor,
     sync::{OnceLock, RwLock},
 };
 
-use rodio::{Decoder, Source};
+use rodio::Source;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 /// bins per value
@@ -52,10 +51,10 @@ fn bin(x: f32, lo: f32, hi: f32) -> u8 {
 
 /// Six bins, or None if the audio cannot be decoded / is too short.
 pub fn compute(bytes: &[u8]) -> Option<Feat> {
-    let dec = Decoder::new(Cursor::new(bytes.to_vec())).ok()?;
+    let dec = crate::audio_decode::open(std::sync::Arc::new(bytes.to_vec())).ok()?;
     let channels = dec.channels().max(1) as usize;
     let rate = dec.sample_rate().max(1);
-    let samples = crate::fingerprint::mono_resampled(dec.convert_samples::<f32>(), channels, rate, SECS);
+    let samples = crate::fingerprint::mono_resampled(dec, channels, rate, SECS);
     of_samples(&samples)
 }
 

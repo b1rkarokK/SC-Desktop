@@ -12,6 +12,13 @@ class Store {
   liked = new Set<number>();
   disliked = new Set<number>();
   following = new Set<number>();
+  readonly trackDetails = new Map<number, Track>();
+  updateTrack(track: Track): void {
+    if (this.trackDetails.size >= 5000) this.trackDetails.delete(this.trackDetails.keys().next().value!);
+    this.trackDetails.set(track.id,track);
+    if(this.snapshot?.track?.id===track.id) this.snapshot.track={...this.snapshot.track,...track};
+    this.emit('player');
+  }
   private listeners = new Map<Topic, Set<Listener>>();
 
   on(topic: Topic, cb: Listener): void {

@@ -18,6 +18,24 @@ mod download_jobs;
 mod download_queue;
 mod artist_bans;
 mod equalizer_config;
+mod catalog_core;
+mod catalog_store;
+mod audio_quality;
+mod sound_preset;
+mod audio_commands;
+mod mixer_group;
+mod audio_session_group;
+#[path="player/decode.rs"]
+pub mod audio_decode;
+mod close_guard;
+mod window_lifecycle;
+mod audius_metadata;
+mod audius_catalog;
+mod archive_metadata;
+mod archive_catalog;
+mod catalog;
+mod catalog_wave;
+mod search_commands;
 mod error;
 mod fingerprint;
 mod geniusweb;
@@ -36,6 +54,7 @@ mod login;
 mod models;
 mod picks;
 mod net;
+mod network_policy;
 mod player;
 mod playback_session;
 mod tls_fragment;
@@ -65,6 +84,7 @@ mod upload;
 mod wave;
 mod wave_ai;
 mod wave_core;
+mod wave_sound;
 mod wave_cache;
 mod wave_download;
 mod clap_audio;
@@ -75,6 +95,10 @@ mod wave_social;
 
 use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
+
+// Shared audio regression tests also run in the independently testable library.
+#[cfg(test)]
+use player::{eq, fx};
 
 /// Passed by the OS autostart entry: start hidden in the tray.
 const MINIMIZED_FLAG: &str = "--minimized";
@@ -123,6 +147,7 @@ fn main() {
             let state = state::AppState::init(&handle)?;
             let start_hidden = state.config.get().start_minimized && std::env::args().any(|a| a == MINIMIZED_FLAG);
             app.manage(state);
+            app.manage(audio_session_group::start(format!("{}:{}",app.config().identifier,secrets::profile().unwrap_or_default()),app.config().product_name.clone().unwrap_or_else(||"SC Desk".into())));
             // the browser's cache asked to be cleared: now, before any window holds it
             tauri::async_runtime::block_on(commands::clear_web_cache_if_asked(&handle));
             // old installers of updates and the browser cache kept to a size, a little after the start and then every few hours
@@ -240,7 +265,7 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();
-                    let _ = window.emit_to("main", "window:close-requested", ());
+                    window_lifecycle::request(window.app_handle());
                 }
             }
         })
@@ -282,8 +307,8 @@ fn main() {
             commands::history_clear,
             commands::history_playlist_add,
             commands::history_playlists,
-            commands::search_tracks,
-            commands::search_all,
+            search_commands::search_tracks,
+            search_commands::search_all,
             commands::search_users,
             commands::search_playlists,
             commands::track_page,
@@ -462,6 +487,9 @@ fn main() {
             commands::lyrics_index_run,
             commands::viz_set,
             commands::eq_set,
+            audio_commands::sound_preset_set,
+            audio_commands::player_retry,
+            window_lifecycle::main_close_ack,
             commands::eq_comparison_get,
             commands::eq_comparison_prepare,
             commands::eq_comparison_select,

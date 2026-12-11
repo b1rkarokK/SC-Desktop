@@ -3,6 +3,8 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { T, tr } from './i18n';
 
 export interface Track {
+  origin?: { reference: { provider: 'audius' | 'archive'; id: string }; capabilities: { stream: boolean; download_original: boolean; local_favorite: boolean }; license_url?: string | null };
+  quality?: { codec: string; lossless: boolean; bitrate_kbps: number | null; sample_rate: number; bit_depth: number | null } | null;
   id: number;
   title: string;
   artist: string;
@@ -314,6 +316,7 @@ export interface SystemPrefs {
 }
 
 export interface AppErrorPayload {
+  track_id?: number;
   kind: string;
   message: string;
 }
@@ -512,8 +515,8 @@ export const api = {
   historyPlaylists: (limit: number) => invoke<{ playlist: Playlist; played_at: number }[]>('history_playlists', { limit }),
   historyPlaylistAdd: (playlist: Playlist) => invoke<void>('history_playlist_add', { playlist }),
 
-  searchTracks: (query: string, offset: number) => invoke<SearchPage>('search_tracks', { query, offset }),
-  searchAll: (query: string) => invoke<SearchAll>('search_all', { query }),
+  searchTracks: (query: string, offset: number, providerName = 'all') => invoke<SearchPage>('search_tracks', { query, offset, providerName }),
+  searchAll: (query: string, providerName = 'all') => invoke<SearchAll>('search_all', { query, providerName }),
   searchUsers: (query: string) => invoke<User[]>('search_users', { query }),
   searchPlaylists: (query: string) => invoke<Playlist[]>('search_playlists', { query }),
 
@@ -526,6 +529,7 @@ export const api = {
   playTracks: (tracks: Track[], index: number) => invoke<void>('player_play_tracks', { tracks, index }),
   enqueue: (track: Track, next: boolean) => invoke<void>('player_enqueue', { track, next }),
   toggle: () => invoke<void>('player_toggle'),
+  retry: () => invoke<void>('player_retry'),
   next: () => invoke<void>('player_next'),
   prev: () => invoke<void>('player_prev'),
   seek: (positionMs: number) => invoke<void>('player_seek', { positionMs: Math.max(0, Math.round(positionMs)) }),
@@ -627,6 +631,7 @@ export const api = {
   queuePlay: (at: number) => invoke<void>('queue_play', { at }),
   playlistSetTracks: (playlistId: number, trackIds: number[]) => invoke<void>('playlist_set_tracks', { playlistId, trackIds }),
   eqSet: (eq: EqConfig, persist: boolean) => invoke<void>('eq_set', { eq, persist }),
+  soundPresetSet: (depth: number, space: number) => invoke<void>('sound_preset_set', { depth, space }),
   audioDevices: () => invoke<AudioDevices>('audio_devices'),
   audioDeviceSet: (name: string | null) => invoke<void>('audio_device_set', { name }),
   eqDeviceGet: () => invoke<{ device: string | null; per_device: boolean; known: boolean }>('eq_device_get'),

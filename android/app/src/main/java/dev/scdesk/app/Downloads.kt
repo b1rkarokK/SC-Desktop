@@ -51,7 +51,7 @@ object Downloads {
                 val o = a.getJSONObject(i)
                 val f = File(o.getString("f"))
                 if (!f.isFile || f.length() == 0L) continue
-                val t = Track(o.getLong("i"), o.optString("t"), o.optString("a"), o.optLong("d"), o.optString("c").ifEmpty { null })
+                val t = o.optJSONObject("track")?.let(::trackFromWire) ?: Track(o.getLong("i"), o.optString("t"), o.optString("a"), o.optLong("d"), o.optString("c").ifEmpty { null })
                 saved[t.id] = Saved(t, f.absolutePath, f.length(), o.optLong("at"))
             }
         } catch (e: Exception) {
@@ -63,10 +63,9 @@ object Downloads {
             val jobs = LinkedHashMap<Long, Job>()
             for (i in 0 until minOf(a.length(), 20_000)) {
                 val j = a.getJSONObject(i)
-                val t = Track(j.getLong("id"), j.optString("title"), j.optString("artist"), j.optLong("duration"),
-                    j.optString("art").ifEmpty { null }, j.optLong("artistId"), j.optString("words"))
+                val t = trackFromWire(j)
                 if (t.id > 0 && localFile(t.id) == null) {
-                    val completed = listOf("mp3", "m4a").map { File(dir(ctx), "${t.id}.$it") }.firstOrNull { it.isFile && it.length() > 0 }
+                    val completed = listOf("mp3", "m4a", "flac", "wav", "ogg").map { File(dir(ctx), "${t.id}.$it") }.firstOrNull { it.isFile && it.length() > 0 }
                     if (completed != null) saved[t.id] = Saved(t, completed.absolutePath, completed.length(), System.currentTimeMillis())
                     else jobs[t.id] = Job(t, j.optDouble("fraction").toFloat().coerceIn(0f, 1f), "paused", "Можно продолжить загрузку")
                 }
@@ -79,25 +78,24 @@ object Downloads {
     private fun persist(store: Store) {
         val a = JSONArray()
         saved.values.sortedBy { it.at }.forEach {
-            a.put(JSONObject().put("i", it.track.id).put("t", it.track.title).put("a", it.track.artist).put("c", it.track.artwork ?: "").put("d", it.track.durationMs).put("f", it.file).put("at", it.at))
+            a.put(JSONObject().put("track",trackWire(it.track)).put("i", it.track.id).put("t", it.track.title).put("a", it.track.artist).put("c", it.track.artwork ?: "").put("d", it.track.durationMs).put("f", it.file).put("at", it.at))
         }
         store.downloads = a.toString()
     }
 
     fun localFile(id: Long): File? = saved[id]?.let { File(it.file) }?.takeIf { it.isFile && it.length() > 0L }
     fun all(): List<Saved> = saved.values.sortedByDescending { it.at }
-    fun usedBytes(): Long = root?.listFiles()?.filter { it.isFile && (it.name.endsWith(".mp3") || it.name.endsWith(".m4a") || it.name.endsWith(".part")) }?.sumOf { it.length() } ?: saved.values.sumOf { it.size }
+    fun usedBytes(): Long = root?.listFiles()?.filter { it.isFile && it.extension in listOf("mp3","m4a","flac","wav","ogg","part") }?.sumOf { it.length() } ?: saved.values.sumOf { it.size }
     fun limitBytes(store: Store): Long = store.downloadLimitGb * 1024L * 1024L * 1024L
 
     /** Whether this track is a mp3 (no init piece in its playlist) is told by the file's name. */
-    fun mimeOf(f: File) = if (f.name.endsWith(".mp3")) androidx.media3.common.MimeTypes.AUDIO_MPEG else androidx.media3.common.MimeTypes.AUDIO_MP4
+    fun mimeOf(f: File) = when(f.extension) { "flac" -> "audio/flac"; "wav" -> "audio/wav"; "ogg" -> "audio/ogg"; "mp3" -> "audio/mpeg"; else -> "audio/mp4" }
 
     /** Metadata is durable before the first network request. */
     private fun persistQueue() = synchronized(pending) {
         val a = JSONArray()
         pending.value.values.forEach { job -> val t = job.track
-            a.put(JSONObject().put("id", t.id).put("title", t.title).put("artist", t.artist).put("duration", t.durationMs)
-                .put("art", t.artwork ?: "").put("artistId", t.artistId).put("words", t.words).put("fraction", job.fraction))
+            a.put(trackWire(t).put("fraction", job.fraction))
         }
         val target = queueFile ?: return@synchronized
         var out: java.io.FileOutputStream? = null
@@ -141,6 +139,35 @@ object Downloads {
             if (app.store.downloadWifiOnly && !onWifi(ctx)) throw IOException("Ожидание Wi-Fi: подключитесь или измените настройки скачивания")
             active.update { it + (t.id to Active(t, 0f)) }
             pending.update { it + (t.id to Job(t, it[t.id]?.fraction ?: 0f, "running")) }
+            if(TrackSources.external(t.id)) {
+                val media=CatalogApi.resolve(t,true)
+                val partFile=File(dir(ctx),"${t.id}.part")
+                val partial=DownloadParts(partFile,"original-v1:${media.track.origin}",1)
+                var previous=-1
+                if(partial.completed==0) {
+                    val call=http.newCall(Request.Builder().url(media.url).header("User-Agent",USER_AGENT).build()); calls[t.id]=call
+                    try { call.execute().use { r ->
+                        if(!r.isSuccessful) throw IOException("Источник музыки: ${r.code}")
+                        val body=r.body ?: throw IOException("Пустой трек")
+                        val total=body.contentLength(); if(total>512L*1024*1024) throw IOException("Оригинал больше 512 МБ")
+                        var received=0L
+                        body.byteStream().use { input -> partial.append(input,total) { n ->
+                            checkSpace(n); received+=n; if(received>512L*1024*1024) throw IOException("Оригинал больше 512 МБ")
+                            val fraction=if(total>0) (received.toDouble()/total).toFloat().coerceIn(0f,0.99f) else 0f
+                            val percent=(fraction*100).toInt()
+                            if(percent!=previous) { previous=percent; active.update { it+(t.id to Active(media.track,fraction)) }; pending.update { it+(t.id to Job(media.track,fraction,"running")) }; progress(fraction) }
+                        } }
+                    } } finally { calls.remove(t.id) }
+                }
+                checkPaused()
+                val header=partFile.inputStream().use { input -> ByteArray(64).also { input.read(it) } }
+                fun magic(at: Int, s: String)=header.copyOfRange(at,at+s.length).contentEquals(s.toByteArray(Charsets.US_ASCII))
+                val ext=when {magic(0,"fLaC")->"flac"; magic(0,"RIFF")&&magic(8,"WAVE")->"wav";magic(4,"ftyp")->"m4a";magic(0,"OggS")->"ogg";magic(0,"ID3") || (header[0].toInt() and 255==255 && header[1].toInt() and 224==224)->"mp3";else->throw IOException("Формат оригинала пока не поддерживается")}
+                val file=File(dir(ctx),"${t.id}.$ext"); partial.finish(file)
+                synchronized(this) { saved[t.id]=Saved(media.track,file.absolutePath,file.length(),System.currentTimeMillis()); persist(app.store) }
+                pending.update { it-t.id }; persistQueue(); progress(1f)
+                return
+            }
             val playlistUrl = app.api.hlsUrl(t.id)
             val (text, base) = http.newCall(Request.Builder().url(playlistUrl).header("User-Agent", USER_AGENT).build()).execute().use { r ->
                 if (!r.isSuccessful) throw IOException("плейлист ${r.code}")

@@ -16,7 +16,7 @@ export type Route =
   | { name: 'rooms' }
   | { name: 'shared' }
   | { name: 'search' }
-  | { name: 'settings' }
+  | { name: 'settings'; category?: 'account'|'net'|'sound' }
   | { name: 'profile'; tab?: ProfileTab }
   | { name: 'track'; id: number }
   | { name: 'artist'; id: number }
@@ -96,6 +96,7 @@ export function openArtist(id: number): void {
  * that profile on an exact name match, otherwise the uploader.
  */
 export async function openTrackArtist(t: { artist: string; user_id: number }): Promise<void> {
+  if(t.user_id >= 2**49 && t.user_id < 3*2**48) return openArtist(t.user_id);
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     const users = await invoke<{ id: number; username: string }[]>('search_users', { query: t.artist });

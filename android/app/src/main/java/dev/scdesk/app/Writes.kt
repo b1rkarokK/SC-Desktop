@@ -43,6 +43,7 @@ object Writes {
         if (direct.isSuccess) return JSONObject().put("ok", true)
         // a clear refusal of the thing itself (already in the playlist) is told as it is; the rest goes to the computer
         val e = direct.exceptionOrNull()
+        if (listOf("track","id").any { TrackSources.external(args.optLong(it)) || TrackSources.artist(args.optLong(it)) }) throw java.io.IOException(e?.message ?: "Операция недоступна для этого источника")
         if (e?.message?.contains("уже есть") == true) throw e
         if (app.store.linked) return app.link.rpc(op, args)
         throw java.io.IOException(L.t("SoundCloud не принял запрос с телефона. Подключите компьютер: он отправит его от своего имени."))

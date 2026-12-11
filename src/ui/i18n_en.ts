@@ -275,6 +275,9 @@ export const EN: Record<string, string> = {
   'Позже': 'Later',
   'Позиция': 'Position',
   'Поиск': 'Search',
+  'История поиска': 'Search history',
+  'Искать «{0}»': 'Search for “{0}”',
+  'Удалить запрос «{0}»': 'Remove search “{0}”',
   'Поиск…': 'Searching…',
   'Пока не из чего собрать: полайкайте треки, и здесь появятся похожие малоизвестные артисты.':
     'Nothing to build from yet: like some tracks, and similar lesser-known artists will show up here.',

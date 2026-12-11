@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS covers (
 CREATE INDEX IF NOT EXISTS covers_access ON covers(last_access);
 "#;
 
-const TRACK_COLS: &str = "t.id, t.title, t.artist, t.user_id, t.duration_ms, t.artwork_url, t.permalink_url, t.genre";
+const TRACK_COLS: &str = "t.id, t.title, t.artist, t.user_id, t.duration_ms, t.artwork_url, t.permalink_url, t.genre, t.origin_json, t.quality_json";
 
 /// The words of a found lyrics, one line per row.
 fn lyrics_plain(l: &LyricsDto) -> String {
@@ -161,6 +161,8 @@ fn row_to_dto(r: &Row<'_>) -> rusqlite::Result<TrackDto> {
         artwork_url: r.get(5)?,
         permalink_url: r.get(6)?,
         genre: r.get(7)?,
+        origin: r.get::<_,Option<String>>(8)?.and_then(|j|serde_json::from_str(&j).ok()),
+        quality: r.get::<_,Option<String>>(9)?.and_then(|j|serde_json::from_str(&j).ok()),
     })
 }
 
@@ -170,9 +172,27 @@ pub struct Db {
 }
 
 impl Db {
+    pub async fn catalog_put(&self,tracks:Vec<crate::catalog_core::Track>)->AppResult<()> {
+        self.run(move|c|crate::catalog_store::put(c,&tracks,now())).await
+    }
+    pub async fn catalog_track(&self,id:u64)->AppResult<Option<crate::catalog_core::Track>> {
+        self.run(move|c|crate::catalog_store::get(c,id)).await
+    }
+    pub async fn catalog_tracks(&self)->AppResult<Vec<crate::catalog_core::Track>> {
+        self.run(|c| {let json:Vec<String>=c.prepare("SELECT json FROM catalog_sources ORDER BY rowid DESC LIMIT 3000")?.query_map([],|r|r.get(0))?.collect::<Result<_,_>>()?;
+            Ok(json.iter().filter_map(|j|serde_json::from_str(j).ok()).collect())}).await
+    }
+    pub async fn track_dto(&self,id:u64)->AppResult<Option<TrackDto>> {
+        self.run(move|c|c.query_row(&format!("SELECT {TRACK_COLS} FROM tracks t WHERE t.id=?1"),[id as i64],row_to_dto).optional()).await
+    }
+    pub async fn audio_quality_set(&self,id:u64,quality:Option<crate::audio_quality::Quality>)->AppResult<()> {
+        let json=quality.as_ref().map(serde_json::to_string).transpose()?;
+        self.run(move|c|c.execute("UPDATE tracks SET quality_json=?2 WHERE id=?1",params![id as i64,json]).map(|_|())).await
+    }
     pub fn open(path: &Path) -> AppResult<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        crate::catalog_store::migrate(&conn)?;
         // "lyrics not found" is retried once per launch: sources and matching improve
         conn.execute("DELETE FROM lyrics2 WHERE found = 0", [])?;
         // rows without a key (a damaged file salvaged row by row) break the readers
@@ -203,6 +223,7 @@ impl Db {
     // ------------------------------------------------------------ tracks
 
     pub async fn upsert_tracks(&self, tracks: Vec<ScTrack>) -> AppResult<()> {
+        if tracks.iter().any(|t|crate::catalog_core::is_external(t.id)) {return Err(AppError::Db("Источник трека не совпадает с пространством SoundCloud".into()));}
         if tracks.is_empty() {
             return Ok(());
         }
@@ -278,7 +299,7 @@ impl Db {
         let gone = self
             .run(|c| {
                 let refs: Vec<String> = c
-                    .prepare("SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND m.name != 'tracks' AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'track_id')")?
+                    .prepare("SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND m.name NOT IN ('tracks','catalog_sources') AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'track_id')")?
                     .query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 let free = refs.iter().map(|t| format!("id NOT IN (SELECT track_id FROM \"{t}\")")).collect::<Vec<_>>().join(" AND ");
@@ -286,6 +307,7 @@ impl Db {
                 let week_ago = now() - 7 * 86_400;
                 let mut n = c.execute(&format!("DELETE FROM tracks WHERE {free} AND updated_at < ?1"), [week_ago])?;
                 n += c.execute(&format!("DELETE FROM tracks WHERE {free} AND id NOT IN (SELECT id FROM tracks WHERE {free} ORDER BY updated_at DESC LIMIT 3000)"), [])?;
+                c.execute("DELETE FROM catalog_sources WHERE track_id NOT IN (SELECT id FROM tracks)",[])?;
                 if n > 1000 {
                     c.execute_batch("VACUUM;")?;
                 }
@@ -299,6 +321,7 @@ impl Db {
     }
 
     pub async fn tracks_by_ids(&self, ids: Vec<u64>) -> AppResult<Vec<ScTrack>> {
+        let ids:Vec<_>=ids.into_iter().filter(|id|!crate::catalog_core::is_external(*id)).collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -323,7 +346,7 @@ impl Db {
     pub async fn replace_likes(&self, likes: Vec<(u64, String)>) -> AppResult<()> {
         self.run(move |c| {
             let tx = c.transaction()?;
-            tx.execute("DELETE FROM likes", [])?;
+            tx.execute("DELETE FROM likes WHERE track_id NOT IN (SELECT track_id FROM catalog_sources)", [])?;
             {
                 let mut st = tx.prepare_cached("INSERT OR IGNORE INTO likes (track_id, position, liked_at) VALUES (?1, ?2, ?3)")?;
                 for (pos, (id, at)) in likes.iter().enumerate() {
@@ -465,7 +488,7 @@ impl Db {
         let jsons = self
             .run(move |c| {
                 let mut st = c.prepare_cached(
-                    "SELECT t.json FROM likes l JOIN tracks t ON t.id = l.track_id ORDER BY l.position LIMIT ?1",
+                    "SELECT t.json FROM likes l JOIN tracks t ON t.id = l.track_id WHERE t.origin_json IS NULL ORDER BY l.position LIMIT ?1",
                 )?;
                 let rows = st.query_map([limit as i64], |r| r.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -551,7 +574,7 @@ impl Db {
                  WHERE p.at >= ?1 AND p.at < ?2 GROUP BY p.track_id ORDER BY n DESC, MAX(p.at) DESC LIMIT 10"
             ))?;
             let top_tracks = st
-                .query_map([since, until], |r| Ok(StatTrack { track: row_to_dto(r)?, plays: r.get::<_, i64>(8)? as u64 }))?
+                .query_map([since, until], |r| Ok(StatTrack { track: row_to_dto(r)?, plays: r.get::<_, i64>(10)? as u64 }))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             // the artist's most played track gives the picture
             let mut st = c.prepare_cached(
@@ -601,7 +624,7 @@ impl Db {
                      WHERE p.at >= ?1 AND p.at < ?2 ORDER BY p.at DESC LIMIT 300"
                 ))?;
                 timeline = st
-                    .query_map([since, until], |r| Ok(StatPlay { track: row_to_dto(r)?, at: r.get(8)? }))?
+                    .query_map([since, until], |r| Ok(StatPlay { track: row_to_dto(r)?, at: r.get(10)? }))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
             }
             // genres: each played track counts under its genre and its tags (folded: "Hip-hop & Rap" = "Hip Hop/rap")
@@ -846,7 +869,7 @@ impl Db {
                      JOIN tracks t ON t.id = x.track_id
                      WHERE instr(x.norm, ?1) > 0 ORDER BY l.position LIMIT ?2"
                 ))?;
-                let r = st.query_map(params![query, limit as i64], |r| Ok((row_to_dto(r)?, r.get::<_, String>(8)?)))?;
+                let r = st.query_map(params![query, limit as i64], |r| Ok((row_to_dto(r)?, r.get::<_, String>(10)?)))?;
                 r.collect::<rusqlite::Result<Vec<_>>>()
             })
             .await?;
@@ -1022,6 +1045,9 @@ impl Db {
     pub async fn wave_embedding_put(&self, model: String, id: u64, v: Vec<f32>) -> AppResult<()> {
         self.run(move |c| crate::wave_cache::put(c, &model, id, &v)).await
     }
+    pub async fn wave_embedding_has(&self, model: String, id: u64) -> AppResult<bool> {
+        self.run(move |c| c.query_row("SELECT EXISTS(SELECT 1 FROM wave_embeddings WHERE model=?1 AND track_id=?2 AND LENGTH(embedding)=2048)", params![model,id as i64], |r|r.get(0))).await
+    }
     pub async fn wave_memory_stats(&self) -> AppResult<(u64, u64)> {
         self.run(|c| crate::wave_cache::stats(c)).await
     }
@@ -1148,7 +1174,7 @@ impl Db {
                     "SELECT {TRACK_COLS}, p.at FROM plays p JOIN tracks t ON t.id = p.track_id
                      ORDER BY p.id DESC LIMIT ?1 OFFSET ?2"
                 ))?;
-                let rows = st.query_map(params![limit as i64, offset as i64], |r| Ok((row_to_dto(r)?, r.get::<_, i64>(8)?)))?;
+                let rows = st.query_map(params![limit as i64, offset as i64], |r| Ok((row_to_dto(r)?, r.get::<_, i64>(10)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .await?;

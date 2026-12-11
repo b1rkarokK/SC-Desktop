@@ -9,6 +9,7 @@ import { rowHeight, trackRowRenderer } from '../track_row';
 import { ArraySource, VirtualList } from '../virtual_list';
 import { emptyState, sectionTitle, staticTrackList, type View } from './common';
 import { T } from '../i18n';
+import { prefs, updatePrefs } from '../prefs';
 
 type Tab = 'all' | 'tracks' | 'users' | 'playlists';
 
@@ -18,32 +19,62 @@ export class SearchView implements View {
   private tabs: SegTabs<Tab>;
   private body = h('div', { class: 'view-body' });
   private query = '';
+  private history: string[] = [];
+  private historyEl = h('div', { id: 'search-history', class: 'search-history', role: 'group', 'aria-label': T('История поиска') });
+  private historyOpen = false;
+  private timer = 0;
+  private started = false;
+  private scroll = 0;
+  private provider = h('select', { class: 'select search-provider', 'aria-label': T('Источник музыки') },
+    h('option', { value: 'all', text: T('Все источники') }),
+    h('option', { value: 'soundcloud', text: 'SoundCloud' }), h('option', { value: 'audius', text: 'Audius' }), h('option', { value: 'archive', text: 'Internet Archive' }));
   private seq = 0;
   // tracks tab (virtualized, paged)
   private source = new ArraySource<Track>();
   private list: VirtualList<Track>;
   private nextOffset: number | null = null;
-  private busy = false;
+  private busy = 0;
 
   constructor() {
-    this.input = h('input', { type: 'search', class: 'input search-input', placeholder: T('Треки, артисты, плейлисты…'), 'aria-label': T('Поиск') });
+    const saved = prefs().search;
+    this.provider.value = ['all','soundcloud','audius','archive'].includes(saved?.provider ?? '') ? saved!.provider! : 'all';
+    this.provider.addEventListener('change', () => void this.run(true));
+    const seen = new Set<string>();
+    this.history = (Array.isArray(saved?.history) ? saved.history : []).filter((q): q is string => typeof q === 'string')
+      .map((q) => q.trim().slice(0, 500)).filter((q) => {
+        const key = q.toLowerCase();
+        if (!q || seen.has(key)) return false;
+        seen.add(key); return true;
+      }).slice(0, 20);
+    const tab: Tab = saved && ['all', 'tracks', 'users', 'playlists'].includes(saved.tab) ? saved.tab : 'all';
+    this.input = h('input', { type: 'search', maxlength: 500, autocomplete: 'off', class: 'input search-input', placeholder: T('Треки, артисты, плейлисты…'), 'aria-label': T('Поиск'), 'aria-controls': 'search-history', 'aria-expanded': 'false' });
+    this.input.value = typeof saved?.query === 'string' ? saved.query.slice(0, 500) : '';
     const clear = iconButton(I.close, T('Очистить'));
     clear.addEventListener('click', () => {
       this.input.value = '';
       this.input.focus();
       void this.run();
     });
-    let timer = 0;
     this.input.addEventListener('input', () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => void this.run(), 450);
+      window.clearTimeout(this.timer);
+      this.timer = window.setTimeout(() => void this.run(), 450);
     });
     this.input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        window.clearTimeout(timer);
-        void this.run();
+        this.closeHistory();
+        void this.run(true);
+      } else if (e.key === 'Escape') {
+        this.closeHistory();
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === 'ArrowDown') {
+        this.openHistory();
+        this.historyEl.querySelector<HTMLButtonElement>('.search-history-query')?.focus();
+        e.preventDefault();
       }
     });
+    this.input.addEventListener('focus', () => this.openHistory());
+    this.input.addEventListener('click', () => this.openHistory());
     this.tabs = new SegTabs<Tab>(
       [
         { key: 'all', label: T('Всё') },
@@ -51,7 +82,7 @@ export class SearchView implements View {
         { key: 'users', label: T('Артисты') },
         { key: 'playlists', label: T('Плейлисты') },
       ],
-      'all',
+      tab,
       () => void this.run(true),
     );
     this.list = new VirtualList<Track>(this.source, trackRowRenderer(), rowHeight());
@@ -61,34 +92,110 @@ export class SearchView implements View {
     store.on('likes', refresh);
     store.on('dislikes', refresh);
 
+    const box = h('div', { class: 'search-box' }, icon(I.search), this.input, clear);
+    const searchArea = h('div', { class: 'search-area' }, h('header', { class: 'view-head' }, box), this.historyEl);
+    // Hide after the click is delivered: collapsing this in-flow list on
+    // pointerdown moves the tabs away before pointerup and cancels their click.
+    document.addEventListener('click', (event) => {
+      if (!event.composedPath().includes(searchArea)) this.closeHistory();
+    });
+    searchArea.addEventListener('focusout', (event) => {
+      const next = event.relatedTarget as Node | null;
+      if (!searchArea.contains(next) && !this.el.contains(next)) this.closeHistory();
+    });
+    searchArea.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') { this.closeHistory(); this.input.focus({ preventScroll: true }); this.closeHistory(); }
+    });
     this.el = h(
       'section',
       { class: 'view' },
-      h('header', { class: 'view-head' }, h('div', { class: 'search-box' }, icon(I.search), this.input, clear)),
-      h('div', { class: 'tabs-row' }, this.tabs.el),
+      searchArea,
+      h('div', { class: 'tabs-row' }, this.tabs.el, h('div', { class: 'spacer' }), this.provider),
       this.body,
     );
-    this.body.append(emptyState(T('Введите запрос: ищем по всему SoundCloud.')));
+    this.body.append(emptyState(T('Введите название песни или исполнителя.')));
+    this.renderHistory();
   }
 
   show(): void {
-    this.input.focus();
+    this.input.focus({ preventScroll: true });
+    this.closeHistory();
+    // Existing results/tab stay mounted in this view across navigation. Only
+    // a newly opened window needs to fetch the remembered query again.
+    if (!this.started && this.input.value.trim()) void this.run(true, false);
+    const scroller = this.body.querySelector<HTMLElement>('.vlist, .view-scroll');
+    if (scroller) scroller.scrollTop = this.scroll;
+    this.list.refresh();
   }
 
-  private async run(force = false): Promise<void> {
+  hide(): void {
+    this.closeHistory();
+    this.scroll = this.body.querySelector<HTMLElement>('.vlist, .view-scroll')?.scrollTop ?? 0;
+  }
+
+  private save(): void {
+    updatePrefs((p) => { p.search = { query: this.query, tab: this.tabs.value, history: [...this.history], provider: this.provider.value }; });
+  }
+
+  private openHistory(): void {
+    this.historyOpen = this.history.length > 0;
+    this.historyEl.hidden = !this.historyOpen;
+    this.input.setAttribute('aria-expanded', String(this.historyOpen));
+  }
+
+  private closeHistory(): void {
+    this.historyOpen = false;
+    this.historyEl.hidden = true;
+    this.input.setAttribute('aria-expanded', 'false');
+  }
+
+  private renderHistory(): void {
+    if (!this.history.length) this.closeHistory();
+    this.historyEl.hidden = !this.historyOpen;
+    const rows = this.history.map((query) => {
+      const use = h('button', { type: 'button', class: 'search-history-query', text: query, title: query, 'aria-label': T('Искать «{0}»', query) });
+      use.addEventListener('click', () => {
+        this.input.value = query; this.input.focus({ preventScroll: true }); this.closeHistory(); void this.run(true);
+      });
+      const remove = iconButton(I.close, T('Удалить запрос «{0}»', query));
+      remove.addEventListener('click', () => {
+        const index = this.history.indexOf(query);
+        this.history = this.history.filter((q) => q !== query);
+        this.save(); this.renderHistory();
+        this.openHistory();
+        const buttons = this.historyEl.querySelectorAll<HTMLButtonElement>('.search-history-query');
+        (buttons[Math.min(index, buttons.length - 1)] ?? this.input).focus({ preventScroll: true });
+      });
+      return h('div', { class: 'search-history-item' }, use, remove);
+    });
+    this.historyEl.replaceChildren(...rows);
+  }
+
+  private async run(force = false, remember = true): Promise<void> {
+    window.clearTimeout(this.timer);
     const q = this.input.value.trim();
     if (q === this.query && !force) return;
     this.query = q;
+    this.started = true;
+    this.scroll = 0;
+    this.nextOffset = null;
+    if (q && remember) this.history = [q, ...this.history.filter((old) => old.toLowerCase() !== q.toLowerCase())].slice(0, 20);
+    this.save();
+    this.renderHistory();
     const seq = ++this.seq;
     if (!q) {
-      this.body.replaceChildren(emptyState(T('Введите запрос: ищем по всему SoundCloud.')));
+      this.body.replaceChildren(emptyState(T('Введите название песни или исполнителя.')));
       return;
     }
     this.body.replaceChildren(emptyState(T('Поиск…')));
     try {
       const tab = this.tabs.value;
+      if ((this.provider.value === 'audius' || this.provider.value === 'archive') && (tab === 'users' || tab === 'playlists')) {
+        this.body.replaceChildren(emptyState(T('В этом источнике доступен поиск треков. Выберите вкладку «Треки».')));
+        return;
+      }
       if (tab === 'all') {
-        const r = await api.searchAll(q);
+        const r = await api.searchAll(q, this.provider.value);
         if (seq !== this.seq) return;
         const s = h('div', { class: 'view-scroll pad' });
         if (r.users.length) s.append(sectionTitle(T('Артисты')), userChips(r.users.slice(0, 3)));
@@ -101,7 +208,7 @@ export class SearchView implements View {
         if (!r.users.length && !r.tracks.length && !r.playlists.length) s.append(emptyState(T('Ничего не найдено.')));
         this.body.replaceChildren(s);
       } else if (tab === 'tracks') {
-        const page = await api.searchTracks(q, 0);
+        const page = await api.searchTracks(q, 0, this.provider.value);
         if (seq !== this.seq) return;
         this.nextOffset = page.next_offset;
         this.source = new ArraySource<Track>(page.tracks, () => this.more(seq));
@@ -122,21 +229,22 @@ export class SearchView implements View {
   }
 
   private async more(seq: number): Promise<boolean> {
-    if (this.busy || this.nextOffset === null || seq !== this.seq) return false;
-    this.busy = true;
+    if (this.busy === seq || this.nextOffset === null || seq !== this.seq) return false;
+    this.busy = seq;
     try {
-      const page = await api.searchTracks(this.query, this.nextOffset);
+      const page = await api.searchTracks(this.query, this.nextOffset, this.provider.value);
       if (seq !== this.seq) return false;
       this.nextOffset = page.next_offset;
       this.source.items.push(...page.tracks);
       this.list.refresh();
       return page.tracks.length > 0;
     } catch (e) {
+      if (seq !== this.seq) return false;
       toast(errorMessage(e), 'error');
       this.nextOffset = null;
       return false;
     } finally {
-      this.busy = false;
+      if (this.busy === seq) this.busy = 0;
     }
   }
 }

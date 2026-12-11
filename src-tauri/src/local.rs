@@ -282,7 +282,7 @@ async fn store(app: &AppHandle, state: &AppState, id: u64, data: Vec<u8>, artist
     })
     .await?;
     let t = LocalTrack {
-        track: TrackDto { id, title, artist, user_id: 0, duration_ms: ms, artwork_url: None, permalink_url: None, genre: None },
+        track: TrackDto { id, title, artist, user_id: 0, duration_ms: ms, artwork_url: None, permalink_url: None, genre: None, origin: None, quality: None },
         kind: kind.to_owned(),
         bytes,
         origin: origin.to_owned(),

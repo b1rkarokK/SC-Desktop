@@ -144,7 +144,7 @@ impl Port for PlayerPort {
         let (app, id) = (self.app.clone(), item.track_id);
         // «Мои файлы»: not on SoundCloud, the player takes it from this device
         if crate::local::is_local(id) {
-            let track = TrackDto { id, title: item.title.clone(), artist: item.artist.clone(), user_id: 0, duration_ms: item.duration_ms, artwork_url: None, permalink_url: None, genre: None };
+            let track = TrackDto { id, title: item.title.clone(), artist: item.artist.clone(), user_id: 0, duration_ms: item.duration_ms, artwork_url: None, permalink_url: None, genre: None, origin: None, quality: None };
             app.state::<Arc<Player>>().inner().clone().room_prepare(track);
             return;
         }
@@ -176,7 +176,7 @@ impl Port for PlayerPort {
     }
 
     fn local_received(&self, item: &QueueItem, audio: Vec<u8>) {
-        let track = TrackDto { id: item.track_id, title: item.title.clone(), artist: item.artist.clone(), user_id: 0, duration_ms: item.duration_ms, artwork_url: None, permalink_url: None, genre: None };
+        let track = TrackDto { id: item.track_id, title: item.title.clone(), artist: item.artist.clone(), user_id: 0, duration_ms: item.duration_ms, artwork_url: None, permalink_url: None, genre: None, origin: None, quality: None };
         crate::local::put_temp(track, audio);
     }
 

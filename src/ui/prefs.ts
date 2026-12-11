@@ -39,6 +39,9 @@ export type VizMode = 'off' | 'bars' | 'mirror' | 'line' | 'wave' | 'ring' | 'au
 export type VizColor = 'accent' | 'cover' | 'white';
 
 export interface UiPrefs {
+  search?: { query: string; tab: 'all' | 'tracks' | 'users' | 'playlists'; history: string[]; provider?: string };
+  audioQuality?: 'stream' | 'best';
+  waveExternal?: boolean;
   collectionFolders?: Record<string, string>;
   collectionPins?: number[];
   waveTrainingExcluded?: Record<string, {title: string; trackIds: number[]}>;

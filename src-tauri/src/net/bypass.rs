@@ -94,6 +94,30 @@ pub fn on_failure(url: &str) -> bool {
     true
 }
 
+/// Bound only the first direct response-header probe, never a healthy body
+/// download, an explicit proxy, or the user's own server.
+pub fn direct_probe_needed(url: &str) -> bool {
+    MODE.load(Ordering::Relaxed) == AUTO && !TRIPPED.load(Ordering::Relaxed)
+        && PORT.load(Ordering::Relaxed) != 0 && super::vpn::port() == 0
+        && url::Url::parse(url).ok().is_some_and(|u| u.scheme() == "https" && u.host_str().is_some_and(is_soundcloud))
+}
+
+/// A TLS greeting alone does not prove that audio can pass through this route.
+/// Deprioritize it briefly after a transport/body failure; simultaneous segment
+/// failures invalidate the cached route just once rather than cycling methods.
+pub fn transport_failed(url: &str) {
+    if !is_on() { return; }
+    let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).filter(|h| is_soundcloud(h)) else { return };
+    if let Some((ip, strategy, _)) = GOOD.lock().unwrap_or_else(|p| p.into_inner()).remove(&host) {
+        let mut bad = BAD.lock().unwrap_or_else(|p| p.into_inner());
+        let routes = bad.entry(host.clone()).or_default();
+        routes.retain(|(_, _, at)| at.elapsed() < std::time::Duration::from_secs(120));
+        routes.retain(|(p, s, _)| (*p, *s) != (ip, strategy));
+        routes.push((ip, strategy, std::time::Instant::now()));
+        tracing::debug!(%host, strategy, "bypass: route interrupted");
+    }
+}
+
 /// The built-in browser's arguments for every window of the app. WebView2 wants the same ones for all the windows
 /// of a run, so they are fixed at the first window: a change of the setting reaches the windows after a restart.
 /// Tauri's own defaults are kept; with the bypass off, or with a proxy in Settings, they are all there is.
@@ -201,6 +225,7 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
 
 type Route = (std::net::IpAddr, u8, std::time::Instant);
 static GOOD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Route>>> = std::sync::LazyLock::new(Default::default);
+static BAD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<Route>>>> = std::sync::LazyLock::new(Default::default);
 
 /// Retry the greeting before exposing server bytes to the TLS client. HTTP requests
 /// and credentials are never replayed. TLS certificate validation stays end to end.
@@ -229,19 +254,15 @@ async fn open_with_answer(host: &str, port: u16, hello: &[u8]) -> std::io::Resul
     if ips.is_empty() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no SoundCloud addresses"));
     }
-    let mut strategies = if active() { vec![0, 1, 2, 3] } else { vec![3] };
-    if active() {
-        if let Some((_, strategy, _)) = cached {
-            strategies.retain(|s| *s != strategy);
-            strategies.insert(0, strategy);
-        }
-    }
+    let failed: Vec<_> = BAD.lock().unwrap_or_else(|p| p.into_inner()).get(host)
+        .into_iter().flatten().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(120))
+        .map(|(ip, strategy, _)| (*ip, *strategy)).collect();
+    let routes = crate::network_policy::routes(&ips, active(), cached.map(|(ip, strategy, _)| (ip, strategy)), &failed);
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(14);
     let mut last = std::io::Error::new(std::io::ErrorKind::TimedOut, "SoundCloud greeting timeout");
     let mut failed_connect = std::collections::HashSet::new();
-    for strategy in strategies {
-        for ip in ips.iter().copied().take(4) {
+    for (ip, strategy) in routes {
             if failed_connect.contains(&ip) {
                 continue;
             }
@@ -295,7 +316,6 @@ async fn open_with_answer(host: &str, port: u16, hello: &[u8]) -> std::io::Resul
                 }
                 Err(_) => break,
             }
-        }
     }
     GOOD.lock().unwrap_or_else(|p| p.into_inner()).remove(host);
     Err(last)

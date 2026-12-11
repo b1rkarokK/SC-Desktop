@@ -3,7 +3,17 @@ package dev.scdesk.app
 import kotlinx.coroutines.launch
 import android.app.Application
 
+class SearchMemory {
+    var query: String?=null
+    var kind=0
+    var tracks=emptyList<Track>()
+    var artists=emptyList<Artist>()
+    var playlists=emptyList<Card>()
+    var lines=emptyMap<Long,String>()
+}
+
 class App : Application() {
+    val searchMemory=SearchMemory()
     lateinit var store: Store
     lateinit var api: ScApi
     lateinit var engine: Engine

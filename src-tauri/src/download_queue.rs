@@ -136,6 +136,10 @@ async fn worker(app: &AppHandle) -> AppResult<()> {
             if crate::downloads::recover_completed(&state, Path::new(&job.directory), job.id).await? { return Ok(None); }
             for attempt in 0..3u32 {
                 let result = async {
+                    if crate::catalog_core::is_external(job.id) {
+                        let (track,bytes)=crate::catalog::audio_progress(&state,job.id,true,Some(&progress_tx)).await?;
+                        return Ok(Some((track,bytes)));
+                    }
                     let sc = state.sc()?;
                     let full = sc.track(job.id).await?;
                     let bytes = sc.download_audio_parts(&full, Path::new(&job.directory), &progress_tx).await?;

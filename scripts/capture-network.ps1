@@ -32,6 +32,10 @@ while ([DateTime]::UtcNow -lt $until) {
                 $event = switch -Regex ($line) {
                     'bypass: server answered' { 'tls_answer'; break }
                     'bypass: greeting failed' { 'tls_failure'; break }
+                    'bypass: route interrupted' { 'tls_route_interrupted'; break }
+                    'direct SoundCloud probe timed out' { 'direct_probe_timeout'; break }
+                    'audio analysis finished' { 'audio_analysis'; break }
+                    'audio prepared' { 'audio_prepared'; break }
                     'bypass: connection ended' { 'connection_ended'; break }
                     'bypass: connection target=' { 'tls_connection'; break }
                     'stream resolved track=' { 'stream_resolved'; break }

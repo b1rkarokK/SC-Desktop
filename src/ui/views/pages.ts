@@ -66,8 +66,12 @@ export class TrackPageView implements View {
         dislike.addEventListener('click', () => void store.setDisliked(t, !store.disliked.has(t.id)));
         const wave = btn(T('Волна по треку'), I.wave);
         wave.addEventListener('click', () => waveFrom(t.id, null));
-        const ext = iconButton(I.external, T('Открыть на SoundCloud'), 'btn btn-square');
+        const ext = iconButton(I.external, t.origin ? T('Открыть источник') : T('Открыть на SoundCloud'), 'btn btn-square');
         ext.addEventListener('click', () => t.permalink_url && void api.openExternal(t.permalink_url));
+        ext.hidden=!t.permalink_url;
+        const license=t.origin?.license_url;
+        const licenseLink=license ? h('button',{type:'button',class:'link small',text:T('Лицензия источника')}) : null;
+        licenseLink?.addEventListener('click',()=>void api.openExternal(license!));
         const sync = () => {
           like.classList.toggle('is-on', store.liked.has(t.id));
           dislike.classList.toggle('is-on', store.disliked.has(t.id));
@@ -85,6 +89,7 @@ export class TrackPageView implements View {
             h('div', { class: 'muted small', text: meta }),
             h('div', { class: 'muted small', text: stats }),
             h('div', { class: 'hero-actions' }, playBtn, like, dislike, wave, ext),
+            licenseLink,
           ),
           sectionTitle(T('Похожие треки')),
           p.related.length ? staticTrackList(p.related) : emptyState(T('Нет похожих треков.')),
@@ -115,7 +120,10 @@ export class ArtistPageView implements View {
 
   private header(u: User): HTMLElement {
     const tabs = new SegTabs<ArtistTab>(
-      [
+      u.id>=2**49&&u.id<3*2**48 ? [
+        { key: 'popular', label: T('Популярное') },
+        { key: 'tracks', label: T('Треки') },
+      ] : [
         { key: 'popular', label: T('Популярное') },
         { key: 'tracks', label: T('Треки') },
         { key: 'albums', label: T('Альбомы') },
@@ -133,6 +141,7 @@ export class ArtistPageView implements View {
       if (s) play(s.tracks);
     });
     const follow = h('button', { type: 'button', class: 'btn' });
+    follow.hidden=u.id>=2**49&&u.id<3*2**48;
     const renderFollow = () => {
       const on = store.following.has(u.id);
       follow.replaceChildren(icon(on ? I.following : I.plus), h('span', { text: on ? T('Вы подписаны') : T('Подписаться') }));
@@ -153,7 +162,7 @@ export class ArtistPageView implements View {
     // a friend of the app gets a mark and a way to invite them
     const eyebrow = h('div', { class: 'eyebrow', text: T('Артист') });
     const friendActions = h('span', { class: 'row-actions' });
-    void api.friendsList().then((v) => {
+    if (!(u.id>=2**49&&u.id<3*2**48)) void api.friendsList().then((v) => {
       const f = v.friends.find((x) => x.id === u.id);
       if (!f) {
         const add = btn(T('Добавить в друзья'), I.users);

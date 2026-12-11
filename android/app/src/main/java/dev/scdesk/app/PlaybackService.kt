@@ -32,7 +32,11 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as App
         val resolver = ResolvingDataSource.Resolver { spec ->
-            if (spec.uri.scheme == "scdesk") spec.withUri(Uri.parse(app.api.hlsUrl(spec.uri.host!!.toLong()))) else spec
+            if (spec.uri.scheme == "scdesk") {
+                val id=spec.uri.host!!.toLong()
+                if(TrackSources.external(id) && TrackSources.get(id)==null) TrackSources.remember(Track(id,"","",0,null,origin=spec.uri.getQueryParameter("origin")))
+                spec.withUri(Uri.parse(app.api.hlsUrl(id)))
+            } else spec
         }
         // the default source reads files too (the saved tracks), the net goes through the same client
         val factory = ResolvingDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(this, OkHttpDataSource.Factory(http).setUserAgent(USER_AGENT)), resolver)

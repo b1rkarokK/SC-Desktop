@@ -218,7 +218,34 @@ impl HttpClient {
             if profile == Profile::Media {
                 req = req.timeout(Duration::from_secs(180));
             }
-            match req.send().await {
+            let via_bypass = self.proxy.is_none() && super::bypass::is_on();
+            let probe = self.proxy.is_none() && matches!(method, Method::GET | Method::HEAD) && super::bypass::direct_probe_needed(url);
+            let safe_read=matches!(method,Method::GET|Method::HEAD);
+            let bypass_headers=via_bypass&&url::Url::parse(url).ok().is_some_and(|u|u.host_str().is_some_and(super::bypass::is_soundcloud));
+            let header_wait=if probe {Some(6)}else if safe_read&&(bypass_headers||profile==Profile::Media){Some(25)}else{None};
+            let response = if let Some(seconds)=header_wait {
+                match tokio::time::timeout(Duration::from_secs(seconds), req.send()).await {
+                    Ok(response) => response,
+                    Err(_) => {
+                        if !probe {
+                            if via_bypass {super::bypass::transport_failed(url);}
+                            if attempt>=MAX_RETRIES {return Err(cut_off(url,AppError::Network(format!("Сервер {} не прислал ответ за {seconds} секунд",host_of(url)))));}
+                            let wait=backoff(attempt);
+                            tracing::warn!(host=host_of(url),attempt,ms=seconds*1000,wait_ms=wait.as_millis() as u64,"response headers timed out, network retry");
+                            attempt+=1;tokio::time::sleep(wait).await;continue;
+                        }
+                        // Another concurrent request may already have activated Auto.
+                        // Retry through it either way; this probe cannot repeat once active.
+                        super::bypass::on_failure(url);
+                        tracing::debug!(host = host_of(url), ms = 6000u64, "direct SoundCloud probe timed out");
+                        continue;
+                    }
+                }
+            } else { req.send().await };
+            if via_bypass && response.as_ref().is_err_and(is_transient) {
+                super::bypass::transport_failed(url);
+            }
+            match response {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
@@ -334,9 +361,15 @@ impl HttpClient {
     /// A body cut off midway is resumed from where it stopped (Range), not fetched again from the start: a
     /// provider that kills a connection after some seconds then costs a reconnect, not the whole download.
     pub async fn get_bytes(&self, url: &str, profile: Profile, auth: Option<&str>) -> AppResult<Vec<u8>> {
+        self.get_bytes_progress(url,profile,auth,|_,_|{}).await
+    }
+    pub async fn get_bytes_progress(&self, url: &str, profile: Profile, auth: Option<&str>, mut progress:impl FnMut(u64,Option<u64>)+Send) -> AppResult<Vec<u8>> {
         let mut data: Vec<u8> = Vec::new();
         let mut breaks = 0u32;
+        let mut stalled = 0u32;
         loop {
+            let before = data.len();
+            let via_bypass = self.proxy.is_none() && super::bypass::is_on();
             let range = format!("bytes={}-", data.len());
             let extra: &[(&'static str, &str)] = if data.is_empty() { &[] } else { &[("range", range.as_str())] };
             let mut resp = self.request_with(Method::GET, url, profile, auth, extra).await?;
@@ -344,22 +377,39 @@ impl HttpClient {
             if !data.is_empty() && resp.status() != StatusCode::PARTIAL_CONTENT {
                 data.clear();
             }
+            let total=resp.content_length().and_then(|n|n.checked_add(data.len() as u64));
+            progress(data.len() as u64,total);
             let cut = loop {
-                match resp.chunk().await {
-                    Ok(Some(c)) => data.extend_from_slice(&c),
+                // A connection can stay open without delivering another byte.
+                // Bound idle time, rather than the total duration of a healthy download.
+                let chunk = if profile == Profile::Media {
+                    match tokio::time::timeout(Duration::from_secs(15), resp.chunk()).await {
+                        Ok(chunk) => chunk,
+                        Err(_) => break Some(AppError::Network(format!("audio body idle timeout ({})", host_of(url)))),
+                    }
+                } else { resp.chunk().await };
+                match chunk {
+                    Ok(Some(c)) => {
+                        if data.len().saturating_add(c.len())>512*1024*1024 {return Err(AppError::Network("Получен слишком большой ответ сервера (больше 512 МБ)".into()));}
+                        data.extend_from_slice(&c);
+                        progress(data.len() as u64,total);
+                    }
                     Ok(None) => break None,
-                    Err(e) => break Some(e),
+                    Err(e) => break Some(AppError::from(e.without_url())),
                 }
             };
             let Some(e) = cut else { return Ok(data) };
             // the address may carry a one-time key: never in the log
-            let e = e.without_url();
             breaks += 1;
+            stalled = if data.len() > before { 0 } else { stalled + 1 };
             tracing::warn!(error = %e, host = host_of(url), have = data.len(), breaks, "body cut off, resuming");
             // A filter may allow the handshake and cut the audio body instead.
-            if self.proxy.is_none() { super::bypass::on_failure(url); }
-            if breaks > 30 {
-                return Err(cut_off(url, e.into()));
+            if self.proxy.is_none() {
+                if via_bypass { super::bypass::transport_failed(resp.url().as_str()); }
+                super::bypass::on_failure(url);
+            }
+            if breaks > 30 || stalled >= 3 {
+                return Err(cut_off(url, e));
             }
             tokio::time::sleep(backoff(breaks.min(2))).await;
         }
@@ -475,6 +525,30 @@ fn cut_off(url: &str, e: AppError) -> AppError {
 #[cfg(test)]
 mod resume_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn repeated_body_reset_without_progress_stops_instead_of_looping() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0; 4096];
+                socket.read(&mut buf).await.unwrap();
+                // Range ignored: every retry returns the same incomplete prefix.
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc").await.unwrap();
+            }
+        });
+        let http = super::HttpClient::new(&crate::config::AppConfig::default()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(12), http.get_bytes(&format!("http://{address}/audio"), super::Profile::Media, None)).await;
+        server.abort();
+        assert!(result.expect("download kept retrying without progress").is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+    }
 
     /// A server that breaks off every connection after 3000 bytes (as a provider does): the download still
     /// arrives whole, resumed by Range each time instead of starting over.

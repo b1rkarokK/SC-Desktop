@@ -8,6 +8,7 @@ import { openTrack, openTrackArtist } from './router';
 import { store } from './store';
 import type { RowRenderer } from './virtual_list';
 import { T } from './i18n';
+import { showQuality } from './audio_quality';
 
 export type Density = 'compact' | 'normal' | 'large';
 
@@ -38,7 +39,7 @@ export function trackRowRenderer(): RowRenderer<Track> {
       row.className = 'row';
       row.innerHTML =
         '<span class="row-idx"><span class="row-num"></span></span><img class="row-cover" alt="" decoding="async" loading="lazy">' +
-        '<div class="row-main"><button type="button" class="row-title link"></button><button type="button" class="row-artist link"></button></div>' +
+        '<div class="row-main"><div class="row-title-line"><button type="button" class="row-title link"></button><span class="quality-badge" hidden></span><span class="row-provider"></span></div><button type="button" class="row-artist link"></button></div>' +
         '<button type="button" class="btn-icon row-dislike"></button><button type="button" class="btn-icon row-like"></button><span class="row-dur"></span>' +
         '<button type="button" class="btn-icon row-room"></button>';
       const q = <T extends HTMLElement>(s: string) => row.querySelector(s) as T;
@@ -75,6 +76,7 @@ export function trackRowRenderer(): RowRenderer<Track> {
       return row;
     },
     update(el, track, index) {
+      if(track) track=store.trackDetails.get(track.id) ?? track;
       const row = el as RowEl;
       row.__track = track;
       const idx = row.querySelector('.row-num') as HTMLElement;
@@ -84,6 +86,8 @@ export function trackRowRenderer(): RowRenderer<Track> {
       const like = row.querySelector('.row-like') as HTMLButtonElement;
       const dislike = row.querySelector('.row-dislike') as HTMLButtonElement;
       const dur = row.children[5] as HTMLElement;
+      showQuality(row.querySelector('.quality-badge')!,track);
+      row.querySelector('.row-provider')!.textContent=track?.origin?.reference.provider==='audius'?'Audius':track?.origin?.reference.provider==='archive'?'Archive':'';
 
       idx.textContent = String(index + 1);
       if (!track) {

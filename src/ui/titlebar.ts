@@ -17,6 +17,8 @@ import { flushUiPrefs, prefs, updatePrefs } from './prefs';
 let closeInProgress = false;
 
 export async function requestMainClose(): Promise<void> {
+  try { if (await invoke<boolean>('main_close_ack') === false) return; }
+  catch (e) { toast(errorMessage(e), 'error'); return; }
   if (closeInProgress) return;
   closeInProgress = true;
   try {

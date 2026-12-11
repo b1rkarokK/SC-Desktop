@@ -96,8 +96,15 @@ fn hits(words: Words, toks: &[String]) -> usize {
 
 /// How much the chosen mood multiplies a track's chance: 1.0 when no mood is chosen.
 pub fn factor(v: &str, t: &ScTrack) -> f64 {
-    let Some(vibe) = vibe(v) else { return 1.0 };
     let toks = tokens(t);
+    factor_tokens(v,&toks)
+}
+pub fn factor_metadata(v:&str,title:&str,genre:&str)->f64 {
+    let toks=format!("{genre} {title}").to_lowercase().split(|c:char|!(c.is_alphanumeric()||c=='-')).filter(|s|!s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    factor_tokens(v,&toks)
+}
+fn factor_tokens(v:&str,toks:&[String])->f64 {
+    let Some(vibe) = vibe(v) else { return 1.0 };
     let (yes, no) = (hits(vibe.yes, &toks), hits(vibe.no, &toks));
     match (yes, no) {
         // a mood is asked for: a track with none of its words (most uploads have no tags) is mostly a stranger to it,
