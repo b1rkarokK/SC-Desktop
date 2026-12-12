@@ -10,7 +10,7 @@ if(process.platform!=='win32'){console.log('Yandex Python runtime currently pack
 if(!fs.existsSync(python)){
   let original=process.env.SCDESK_BUILD_PYTHON;
   if(!original){run('uv',['python','install','3.12']);original=path.dirname(run('uv',['python','find','3.12','--managed-python']))}
-  fs.mkdirSync(path.dirname(python),{recursive:true});fs.cpSync(original,path.dirname(python),{recursive:true});
+  fs.mkdirSync(target,{recursive:true});fs.cpSync(fs.realpathSync(original),path.dirname(python),{recursive:true,dereference:true});
   run('uv',['pip','install','--python',python,'--target',path.join(target,'python/Lib/site-packages'),'-r',path.join(root,'integrations/yandex/requirements.lock')]);
 }
 const installed=run(python,['-I','-B','-c','import importlib.metadata; print(importlib.metadata.version("yandex-music"))']);

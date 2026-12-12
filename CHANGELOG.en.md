@@ -3,7 +3,7 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
-## [1.5.6] - 2026-12-12
+## [1.5.7] - 2026-12-12
 
 - Desktop: connect your Yandex Music account to find YX tracks in search and include them in Wave
 - Search groups the same recording across sources while keeping remixes, covers and other versions separate

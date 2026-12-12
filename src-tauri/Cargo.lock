@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "sc-desk"
-version = "1.5.6"
+version = "1.5.7"
 dependencies = [
  "audiopus",
  "base64 0.22.1",
