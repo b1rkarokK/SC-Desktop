@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SC Desk",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "identifier": "dev.scdesk.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "node scripts/prepare-yandex-runtime.mjs && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -28,29 +28,43 @@
       }
     ],
     "security": {
-      "capabilities": ["default"],
+      "capabilities": [
+        "default"
+      ],
       "csp": "default-src 'self'; img-src 'self' data: cover: http://cover.localhost https://cover.localhost; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; script-src 'self'; worker-src 'self' blob:"
     }
   },
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNBRTVFQTI3MzVFNUYzQjIKUldTeTgrVTFKK3JsT3UxTzZoRU91bW9oNytCdWQ0aUZYallTMDNERE5jNWtYOTFCcmFyQmllR0wK",
-      "endpoints": ["https://github.com/b1rkarokK/SC-Desktop/releases/latest/download/latest.json"],
-      "windows": { "installMode": "passive" }
+      "endpoints": [
+        "https://github.com/b1rkarokK/SC-Desktop/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "resources": {
       "../docs/licenses/ebur128-MIT.txt": "licenses/ebur128-MIT.txt",
-      "../docs/licenses/Wave-Rust-Dependencies.txt": "licenses/Wave-Rust-Dependencies.txt"
+      "../docs/licenses/Wave-Rust-Dependencies.txt": "licenses/Wave-Rust-Dependencies.txt",
+      "../.tools/yandex-runtime.zip": "yandex-runtime.zip",
+      "../.tools/yandex-runtime.json": "yandex-runtime.json",
+      "../integrations/yandex/bridge.py": "yandex-bridge.py"
     },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["Russian", "English"],
+        "languages": [
+          "Russian",
+          "English"
+        ],
         "installerHooks": "./windows/hooks.nsh"
       }
     },

@@ -534,6 +534,29 @@ impl Player {
         Ok(())
     }
 
+    pub fn clear_audio_prefetch(&self) {
+        self.prefetched.lock().unwrap_or_else(|e|e.into_inner()).clear();
+    }
+
+    pub fn switch_quality(&self,track_id:u64,ready:crate::quality_upgrade::Ready)->AppResult<()> {
+        if self.external.load(Ordering::SeqCst) || self.in_room(){return Err(AppError::Other("Переключение качества доступно во встроенном плеере вне комнаты".into()));}
+        let mut s=self.lock();
+        if s.loading || s.current().map(|t|t.id)!=Some(track_id){return Err(AppError::Other("Трек уже изменился или ещё загружается".into()));}
+        let playing=s.playing;let duration=s.current().map_or(0,|t|t.duration_ms);
+        let at=self.position_ms();let generation=self.generation.fetch_add(1,Ordering::SeqCst)+1;
+        for t in s.queue.iter_mut().filter(|t|t.id==track_id){t.quality=ready.quality.clone();}
+        let dto=s.current().cloned();drop(s);
+        self.reset_eq_comparison();
+        *self.last_audio.lock().unwrap_or_else(|e|e.into_inner())=Some((track_id,ready.data.clone()));
+        self.out(AudioCmd::Hold(!playing));
+        self.out(AudioCmd::Load{data:ready.data,generation,gain:ready.analysis.gain,duration_ms:duration,fade:playing.then(||Duration::from_millis(40)),start_ms:at,end_ms:None});
+        let state=self.app.state::<AppState>();state.quality.select(&self.app,track_id,&ready.kind);
+        if let Some(dto)=dto {let _=self.app.emit("catalog:quality",dto);}
+        let _=self.app.emit("player:seek",at);self.emit();
+        tracing::info!(track=track_id,kind=%ready.kind,position_ms=at,"prepared quality switched");
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let s = self.lock();
         Snapshot {
@@ -1558,7 +1581,7 @@ impl Player {
             let seed=state.db.track_dto(id).await?.ok_or(AppError::NotFound)?;
             state.wave.set_context(None);
             state.db.kv_put(crate::catalog_wave::SEED,&id).await?;
-            let mut batch=crate::catalog_wave::generate(&state,WAVE_BATCH,&Default::default(),true).await?;
+            let mut batch=crate::wave::generate(&state,WAVE_BATCH,&Default::default()).await?;
             batch.retain(|t|t.id!=id);batch.insert(0,seed);batch.truncate(WAVE_BATCH);
             let n=batch.len();self.lock().shuffle=false;self.play_queue(batch,0,QueueSource::Wave);return Ok(n);
         }
@@ -1787,14 +1810,24 @@ impl Player {
                 Ok(fetched) => {
                     match fetched {
                         Fetched::Bytes(data) => {
-                            {
-                                let quality=crate::audio_quality::inspect(&data);
-                                let _=state.db.audio_quality_set(track.id,quality.clone()).await;
-                                let updated={let mut s=this.lock();for t in s.queue.iter_mut().filter(|t|t.id==track.id){t.quality=quality.clone();}s.current().filter(|t|t.id==track.id).cloned()};
-                                if let Some(dto)=updated {let _=this.app.emit("catalog:quality",dto);}
+                            let mut data = Arc::new(data);
+                            let mut sound = this.gain_for(track.id, &data).await;
+                            state.quality.start(this.app.clone(),track.clone(),data.clone(),sound);
+                            if state.config.get().ui["qualityStart"].as_str()==Some("wait") {
+                                let limit=std::time::Instant::now()+Duration::from_secs(20);
+                                while matches!(state.quality.status(track.id).status.as_str(),"queued"|"searching") && std::time::Instant::now()<limit {
+                                    if this.generation.load(Ordering::SeqCst)!=generation {return;}
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
+                                }
                             }
-                            let data = Arc::new(data);
-                            let sound = this.gain_for(track.id, &data).await;
+                            let requested=crate::audio_quality::Mode::from_ui(&state.config.get().ui);
+                            if let Some(ready)=state.quality.preferred(track.id,requested) {
+                                data=ready.data;sound=ready.analysis;state.quality.select(&this.app,track.id,&ready.kind);
+                            }
+                            let quality=crate::audio_quality::inspect(&data);
+                            let _=state.db.audio_quality_set(track.id,quality.clone()).await;
+                            let updated={let mut s=this.lock();for t in s.queue.iter_mut().filter(|t|t.id==track.id){t.quality=quality.clone();}s.current().filter(|t|t.id==track.id).cloned()};
+                            if let Some(dto)=updated {let _=this.app.emit("catalog:quality",dto);}
                             tracing::debug!(track = track.id, ms = t0.elapsed().as_millis() as u64, "audio prepared");
                             if this.generation.load(Ordering::SeqCst) != generation {
                                 return;
@@ -2121,7 +2154,9 @@ impl Player {
                     let _ = crate::commands::lyrics_get(state, track, false).await;
                 });
             }
+            let quality_mode=crate::audio_quality::Mode::from_ui(&this.app.state::<AppState>().config.get().ui);
             let fetched = Box::pin(this.fetch_audio(next.id)).await;
+            if quality_mode!=crate::audio_quality::Mode::from_ui(&this.app.state::<AppState>().config.get().ui) {return;}
             let still_next = this.upcoming(PREFETCH_AHEAD).iter().any(|t| t.id == next.id);
             let is_first = this.upcoming(1).first().map(|t| t.id) == Some(next.id);
             match fetched {
@@ -2139,8 +2174,11 @@ impl Player {
                     tracing::debug!(track = next.id, bytes = data.len(), "next track prefetched");
                     let data = Arc::new(data);
                     // measured now, so the next start stays instant
-                    this.gain_for(next.id, &data).await;
-                    this.prefetched.lock().unwrap_or_else(|e| e.into_inner()).push((next.id, data, stand_in));
+                    let analysis=this.gain_for(next.id, &data).await;
+                    this.app.state::<AppState>().quality.start(this.app.clone(),next.clone(),data.clone(),analysis);
+                    let mut slot=this.prefetched.lock().unwrap_or_else(|e|e.into_inner());
+                    if quality_mode!=crate::audio_quality::Mode::from_ui(&this.app.state::<AppState>().config.get().ui) {return;}
+                    slot.push((next.id, data, stand_in));drop(slot);
                     // the one after it, while there is time
                     this.lookahead();
                 }

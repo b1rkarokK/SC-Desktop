@@ -3,10 +3,20 @@ import { api, errorMessage, type AuthStatus, type PlayerSnapshot, type Track, ty
 import { toast } from './dom';
 import { T } from './i18n';
 
-export type Topic = 'player' | 'likes' | 'dislikes' | 'auth' | 'follows';
+export type Topic = 'player' | 'likes' | 'dislikes' | 'auth' | 'follows' | 'quality';
 type Listener = () => void;
 
+export interface QualityOffer {checked_at?:number;track_id:number;codec:string;lossless:boolean;bitrate_kbps:number|null;provider:string}
+export interface AvailableQuality {track_id:number;candidate_id:number;quality:NonNullable<Track['quality']>;provider:string}
 class Store {
+  readonly qualityOffers=new Map<number,QualityOffer>();
+  setQualityOffers(entries:QualityOffer[]):void{for(const entry of entries)if(!entry.checked_at||entry.checked_at>Date.now()/1000-86400)this.qualityOffers.set(entry.track_id,entry);if(entries.length){this.emit('quality');this.emit('player');}}
+  readonly qualityAvailable=new Map<number,AvailableQuality>();
+  setAvailableQuality(entry:AvailableQuality):void{this.qualityAvailable.set(entry.track_id,entry);this.emit('quality');this.emit('player');}
+  restoreAvailableQualities(entries:AvailableQuality[]):void{
+    for(const entry of entries){if(!this.qualityAvailable.has(entry.track_id))this.qualityAvailable.set(entry.track_id,entry);}
+    this.emit('quality');this.emit('player');
+  }
   snapshot: PlayerSnapshot | null = null;
   auth: AuthStatus = { has_credentials: false, username: null, user_id: null, avatar_url: null };
   liked = new Set<number>();
@@ -15,7 +25,7 @@ class Store {
   readonly trackDetails = new Map<number, Track>();
   updateTrack(track: Track): void {
     if (this.trackDetails.size >= 5000) this.trackDetails.delete(this.trackDetails.keys().next().value!);
-    this.trackDetails.set(track.id,track);
+    this.trackDetails.set(track.id,track);this.emit('quality');
     if(this.snapshot?.track?.id===track.id) this.snapshot.track={...this.snapshot.track,...track};
     this.emit('player');
   }

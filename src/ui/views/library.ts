@@ -16,6 +16,7 @@ import { duplicatesDialog } from '../duplicates_dialog';
 import { T } from '../i18n';
 import { collectionFolders, folderOf, isPinned } from '../collections';
 import { prefs } from '../prefs';
+import {TrackFilters} from '../track_filters';
 
 export class LibraryView implements View {
   el: HTMLElement;
@@ -26,6 +27,10 @@ export class LibraryView implements View {
   private dupesBtn = btn(T('Дубли'), I.copy);
   private list: VirtualList<Track>;
   private trackTotal = 0;
+  private filters=new TrackFilters(()=>void this.applyFilters());
+  private filterLoad:Promise<Track[]>|null=null;
+  private filteredTracks:Track[]=[];
+  private filterSeq=0;
   private playlists: Playlist[] | null = null;
   private artists: User[] | null = null;
   private loadedTracks = false;
@@ -49,10 +54,11 @@ export class LibraryView implements View {
       () => this.renderTab(),
     );
     this.list = new VirtualList<Track>(new ArraySource(), trackRowRenderer(), rowHeight());
-    this.list.onRowActivate((i) => api.playLikes(i).catch((e) => toast(errorMessage(e), 'error')));
-    this.el = h('section', { class: 'view' }, viewHead(T('Лайки'), h('div', { class: 'row-actions' }, this.dupesBtn, this.importBtn, this.syncBtn)), h('div', { class: 'tabs-row' }, this.tabs.el), this.body);
+    this.list.onRowActivate((i) => (this.filters.active?api.playTracks(this.filteredTracks,i):api.playLikes(i)).catch((e) => toast(errorMessage(e),'error')));
+    this.el = h('section', { class: 'view' }, viewHead(T('Лайки'), h('div', { class: 'row-actions' }, this.dupesBtn, this.importBtn, this.syncBtn)), h('div', { class: 'tabs-row' }, this.tabs.el),this.filters.el, this.body);
     const refresh = () => this.list.refresh();
     store.on('player', refresh);
+    store.on('quality',()=>{if(this.filters.active)void this.applyFilters();});
     // the playing like follows the skips: when it leaves the screen, the list moves to it
     let shownId: number | null = null;
     store.on('player', () => {
@@ -60,7 +66,7 @@ export class LibraryView implements View {
       const id = s?.track?.id ?? null;
       if (id === shownId) return;
       shownId = id;
-      if (s && s.source === 'likes' && !s.shuffle && this.tabs.value === 'tracks') this.list.reveal(s.queue_pos);
+      if (s && s.source === 'likes' && !s.shuffle && this.tabs.value === 'tracks') this.list.reveal(this.filters.active?this.filteredTracks.findIndex(t=>t.id===id):s.queue_pos);
     });
     // a like or an unlike shows in the list at once, no «Синхронизировать» needed
     let likesTimer = 0;
@@ -72,6 +78,7 @@ export class LibraryView implements View {
     // hold a track and drag it: the likes in an order of your own (kept in the app; SoundCloud sorts by date)
     holdReorder(this.list.el, {
       scroller: this.list.el,
+      enabled:()=>!this.filters.active,
       onMove: (from, to) =>
         void api
           .likesMove(from, to)
@@ -94,12 +101,12 @@ export class LibraryView implements View {
 
   private renderTab(): void {
     const tab = this.tabs.value;
-    this.syncBtn.hidden = false;
+    this.syncBtn.hidden = false;this.filters.el.hidden=tab!=='tracks';
     // import makes playlists: shown where the playlists are
     this.importBtn.hidden = tab !== 'playlists';
     this.dupesBtn.hidden = tab !== 'tracks';
     if (tab === 'tracks') {
-      this.body.replaceChildren(this.trackTotal || !this.loadedTracks ? this.list.el : this.emptyTracks());
+      this.body.replaceChildren(this.filters.active?(this.filteredTracks.length?this.list.el:emptyState(T('Нет треков с такими фильтрами.'))):(this.trackTotal || !this.loadedTracks ? this.list.el : this.emptyTracks()));
       this.list.refresh();
       return;
     }
@@ -153,6 +160,8 @@ export class LibraryView implements View {
     try {
       this.trackTotal = await api.likesCount();
       this.loadedTracks = true;
+      this.filterLoad=null;this.filters.invalidateDates();
+      if(this.filters.active){await this.applyFilters();if(this.tabs.value==='tracks')this.renderTab();return;}
       const source = new PagedSource<Track>(this.trackTotal, (o, l) => api.likesPage(o, l));
       if (keepScroll) this.list.replaceSource(source);
       else this.list.setSource(source);
@@ -161,6 +170,17 @@ export class LibraryView implements View {
       toast(errorMessage(e), 'error');
     }
   }
+
+  private async applyFilters():Promise<void>{
+    const seq=++this.filterSeq;
+    if(!this.filters.active){this.filteredTracks=[];this.list.setSource(new PagedSource<Track>(this.trackTotal,(o,l)=>api.likesPage(o,l)));this.filters.setCount(this.trackTotal,this.trackTotal);if(this.tabs.value==='tracks')this.body.replaceChildren(this.trackTotal?this.list.el:this.emptyTracks());return;}
+    try{
+      const all=await(this.filterLoad??=this.loadFilterTracks());await this.filters.loadDates(all);
+      if(seq!==this.filterSeq)return;this.filteredTracks=this.filters.apply(all);this.list.setSource(new ArraySource(this.filteredTracks));this.filters.setCount(this.filteredTracks.length,all.length);
+      if(this.tabs.value==='tracks')this.body.replaceChildren(this.filteredTracks.length?this.list.el:emptyState(T('Нет треков с такими фильтрами.')));
+    }catch(e){if(seq===this.filterSeq){this.filterLoad=null;toast(errorMessage(e),'error');}}
+  }
+  private async loadFilterTracks():Promise<Track[]>{const out:Track[]=[];for(let offset=0;offset<this.trackTotal;offset+=500){out.push(...await api.likesPage(offset,500));}return out;}
 
   private async loadPlaylists(force: boolean): Promise<void> {
     if (!store.auth.has_credentials) return;

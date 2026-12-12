@@ -1,3 +1,4 @@
+import {restoreQualityOffers} from './ui/quality_offers';
 import { listen } from '@tauri-apps/api/event';
 import { api, errorMessage, isAppError, type AppErrorPayload, type AuthStatus, type PlayerSnapshot, type Track } from './ui/api';
 import { clock } from './ui/clock';
@@ -43,6 +44,8 @@ async function boot(): Promise<void> {
   const devices = new DevicesPopover();
   $('player').append(devices.el);
   const main = new MainWindow($('nav'), $('center'));
+  void import('@tauri-apps/api/core').then(({invoke})=>invoke<import('./ui/store').AvailableQuality[]>('quality_library_get')).then(entries=>store.restoreAvailableQualities(entries)).catch(()=>{});
+  restoreQualityOffers();
   new LyricsPanel($('lyrics'), () => fullscreen.toggle());
   const bar = new PlayerBar($('player'), eq, queue, devices, () => fullscreen.toggle());
   eq.init(cfg.eq, cfg.fx, (open, enabled) => bar.setEqActive(open, enabled));
@@ -55,6 +58,7 @@ async function boot(): Promise<void> {
       lyricsData.setTrack(e.payload);
     }),
     listen<Track>('catalog:quality', e => store.updateTrack(e.payload)),
+    listen<import('./ui/store').AvailableQuality>('quality:verified', e => store.setAvailableQuality(e.payload)),
     listen<number>('player:seek', (e) => clock.reset(e.payload)),
     listen<{ id: number; ms: number }>('player:lyrics-shift', (e) => lyricsData.setShift(e.payload.id, e.payload.ms)),
     listen<AppErrorPayload>('player:error', (e) => playbackErrors.show(e.payload)),

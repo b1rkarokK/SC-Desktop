@@ -41,3 +41,6 @@ slint-spike/
 design/compare/
 design/dom/
 design/ref/
+# Generated Python bytecode for the optional Yandex runtime adapter
+__pycache__/
+*.py[cod]

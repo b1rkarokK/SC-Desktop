@@ -215,6 +215,7 @@ async fn window() -> AppResult<WebviewWindow> {
         .additional_browser_args(crate::net::bypass::browser_args()).data_directory(crate::portable::web_dir())
             .title(crate::lang::pick("Проверка Genius", "Genius check"))
             .visible(false)
+            .focused(false)
             .skip_taskbar(true)
             .inner_size(480.0, 640.0)
             .center()

@@ -38,7 +38,7 @@ pub fn tracks(item:&str,root:&Value)->Vec<Track> {
         let key=title.to_lowercase();
         let track=Track{id:source.track_id(),user_id:artist_source.artist_id(),source,artist_source:artist_source.clone(),title,artist:artist.clone(),duration_ms:(duration*1000.0) as u64,
             artwork_url:Some(format!("https://archive.org/services/img/{item}")),permalink_url:format!("https://archive.org/details/{item}"),genre:genre.clone(),
-            capabilities:Capabilities{stream:true,download_original:true,local_favorite:true},original_filename:Some(name),license_url:Some(license.clone())};
+            published_at:first(&m["publicdate"]),capabilities:Capabilities{stream:true,download_original:true,local_favorite:true},original_filename:Some(name),license_url:Some(license.clone())};
         if chosen.get(&key).is_none_or(|(r,_)|*r<priority) {chosen.insert(key,(priority,track));}
     }
     chosen.into_values().map(|(_,t)|t).collect()

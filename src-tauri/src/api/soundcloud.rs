@@ -98,6 +98,8 @@ pub struct Transcoding {
     #[serde(default)]
     pub preset: String,
     #[serde(default)]
+    pub quality: Option<String>,
+    #[serde(default)]
     pub snipped: bool,
     pub format: TranscodingFormat,
 }
@@ -142,6 +144,10 @@ pub struct ScTrack {
     pub policy: Option<String>,
     #[serde(default)]
     pub streamable: Option<bool>,
+    #[serde(default)]
+    pub downloadable:bool,
+    #[serde(default)]
+    pub has_downloads_left:Option<bool>,
     #[serde(default)]
     pub playback_count: Option<u64>,
     /// "public" | "private"
@@ -596,11 +602,26 @@ impl SoundCloud {
     /// Resolves the best transcoding and downloads the whole track into memory
     /// (≈ 4–10 MB for a typical track; makes seeking trivial and robust).
     pub async fn download_audio(&self, track: &ScTrack) -> AppResult<Vec<u8>> {
+        self.download_audio_quality(track,false).await
+    }
+    pub async fn download_best_audio(&self,track:&ScTrack)->AppResult<Vec<u8>> {
+        self.download_audio_quality(track,true).await
+    }
+    pub async fn download_original(&self,track:&ScTrack)->AppResult<Vec<u8>> {
+        if !track.downloadable||track.has_downloads_left==Some(false){return Err(AppError::UnsupportedStream("Автор не открыл загрузку оригинала".into()));}
+        let response:serde_json::Value=self.get(self.api_url(&format!("/tracks/{}/download",track.id),&[])?).await?;
+        let raw=response["redirectUri"].as_str().or_else(||response["redirect_uri"].as_str()).ok_or(AppError::NotFound)?;
+        let url=Url::parse(raw)?;
+        if url.scheme()!="https"||!url.host_str().is_some_and(crate::net::bypass::is_soundcloud)||!url.username().is_empty()||url.password().is_some(){return Err(AppError::UnsupportedStream("Неизвестный адрес оригинала".into()));}
+        self.http.get_bytes_limited(raw,Profile::Media,128*1024*1024).await
+    }
+    async fn download_audio_quality(&self,track:&ScTrack,prefer_hq:bool)->AppResult<Vec<u8>> {
         if track.policy.as_deref() == Some("BLOCK") {
             return Err(AppError::UnsupportedStream("закрыт в вашей стране. Включите «Свой сервер» или прокси в другой стране: Настройки → Сеть".into()));
         }
         // the best format first; one that SoundCloud does not serve (404 when it is resolved) hands over to the next
-        let candidates = ranked_transcodings(track)?;
+        let mut candidates = ranked_transcodings(track)?;
+        if prefer_hq {candidates.sort_by_key(|t|(t.snipped,t.quality.as_deref()!=Some("hq")));}
         tracing::debug!(track = track.id, formats = ?track.media.as_ref().map(|m| m.transcodings.iter().map(|t| format!("{}/{}{}", t.format.protocol, t.format.mime_type, if t.snipped { "/snipped" } else { "" })).collect::<Vec<_>>()), policy = ?track.policy, "stream formats");
         let mut last = AppError::NotFound;
         for (i, tc) in candidates.iter().enumerate() {
@@ -613,7 +634,7 @@ impl SoundCloud {
             }
             let resolved: ResolvedStream = match self.get(url).await {
                 Ok(r) => r,
-                Err(AppError::NotFound) if i + 1 < candidates.len() => {
+                Err(AppError::NotFound|AppError::Forbidden) if i + 1 < candidates.len() => {
                     tracing::info!(track = track.id, protocol = %tc.format.protocol, mime = %tc.format.mime_type, "format not served, trying the next one");
                     last = AppError::NotFound;
                     continue;
@@ -627,7 +648,7 @@ impl SoundCloud {
                 other => Err(AppError::UnsupportedStream(format!("протокол {other}"))),
             };
             match got {
-                Err(AppError::NotFound) if i + 1 < candidates.len() => last = AppError::NotFound,
+                Err(error @ (AppError::NotFound|AppError::Forbidden)) if i + 1 < candidates.len() => last = error,
                 other => return other,
             }
         }
@@ -751,16 +772,17 @@ impl SoundCloud {
         let http = self.http.clone();
         let wanted = limit.unwrap_or(usize::MAX);
         let start=limit.map_or(0,|n|playlist.segments.len().saturating_sub(n)/2);
-        let chunks: Vec<Vec<u8>> = futures::stream::iter(playlist.segments.into_iter().skip(start).take(wanted).map(|seg| {
+        let mut chunks: Vec<(usize,Vec<u8>)> = futures::stream::iter(playlist.segments.into_iter().skip(start).take(wanted).enumerate().map(|(index,seg)| {
             let http = http.clone();
-            async move { http.get_bytes(seg.as_str(), Profile::Media, None).await }
+            async move {http.get_bytes(seg.as_str(), Profile::Media, None).await.map(|bytes|(index,bytes))}
         }))
-        .buffered(HLS_PARALLEL_SEGMENTS)
+        .buffer_unordered(HLS_PARALLEL_SEGMENTS)
         .try_collect()
         .await?;
 
-        out.reserve(chunks.iter().map(Vec::len).sum());
-        for c in chunks {
+        chunks.sort_by_key(|(index,_)|*index);
+        out.reserve(chunks.iter().map(|(_,bytes)|bytes.len()).sum());
+        for (_,c) in chunks {
             out.extend_from_slice(&c);
         }
         if fragmented {

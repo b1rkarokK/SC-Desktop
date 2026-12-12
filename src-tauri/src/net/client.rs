@@ -36,6 +36,8 @@ pub enum Profile {
     ScApi,
     /// Audio / HLS fetch from the SoundCloud player (CDN)
     Media,
+    /// Public catalog audio, without SoundCloud's origin and referrer.
+    PublicMedia,
     /// `<img>` load of artwork from the CDN
     Image,
     /// Top-level page navigation (Genius lyrics page)
@@ -149,13 +151,15 @@ impl HttpClient {
                 put("sec-fetch-dest", "empty");
                 put("referer", "https://soundcloud.com/");
             }
-            Profile::Media => {
+            Profile::Media|Profile::PublicMedia => {
                 put("accept", "*/*");
+                if profile==Profile::Media {
                 put("origin", "https://soundcloud.com");
                 put("sec-fetch-site", "cross-site");
                 put("sec-fetch-mode", "cors");
                 put("sec-fetch-dest", "empty");
                 put("referer", "https://soundcloud.com/");
+                }
             }
             Profile::Image => {
                 put("accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8");
@@ -203,6 +207,7 @@ impl HttpClient {
         auth: Option<&str>,
         extra: &[(&'static str, &str)],
     ) -> AppResult<Response> {
+        let started=std::time::Instant::now();
         let mut attempt = 0u32;
         loop {
             let mut headers = self.headers(profile, auth);
@@ -215,14 +220,14 @@ impl HttpClient {
             if method != Method::GET {
                 req = req.header(reqwest::header::CONTENT_LENGTH, "0");
             }
-            if profile == Profile::Media {
+            if matches!(profile,Profile::Media|Profile::PublicMedia) {
                 req = req.timeout(Duration::from_secs(180));
             }
-            let via_bypass = self.proxy.is_none() && super::bypass::is_on();
+            let via_bypass = self.proxy.is_none() && super::bypass::is_on() && url::Url::parse(url).ok().is_some_and(|u|u.host_str().is_some_and(super::bypass::is_soundcloud));
             let probe = self.proxy.is_none() && matches!(method, Method::GET | Method::HEAD) && super::bypass::direct_probe_needed(url);
             let safe_read=matches!(method,Method::GET|Method::HEAD);
             let bypass_headers=via_bypass&&url::Url::parse(url).ok().is_some_and(|u|u.host_str().is_some_and(super::bypass::is_soundcloud));
-            let header_wait=if probe {Some(6)}else if safe_read&&(bypass_headers||profile==Profile::Media){Some(25)}else{None};
+            let header_wait=if probe {Some(6)}else if safe_read&&(bypass_headers||matches!(profile,Profile::Media|Profile::PublicMedia)){Some(25)}else{None};
             let response = if let Some(seconds)=header_wait {
                 match tokio::time::timeout(Duration::from_secs(seconds), req.send()).await {
                     Ok(response) => response,
@@ -249,6 +254,7 @@ impl HttpClient {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
+                        tracing::debug!(host=host_of(url),path=path_of(url),%method,%status,ms=started.elapsed().as_millis() as u64,attempt,via_bypass,"HTTP response headers received");
                         return Ok(resp);
                     }
                     let retryable = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
@@ -260,7 +266,7 @@ impl HttpClient {
                         continue;
                     }
                     let body: String = resp.text().await.unwrap_or_default().chars().take(300).collect();
-                    tracing::warn!(%status, host = host_of(url), path = path_of(url), %method, body = %body, "HTTP request failed");
+                    tracing::warn!(%status, host = host_of(url), path = path_of(url), %method, body_bytes=body.len(), "HTTP request failed");
                     return Err(AppError::from_status(status));
                 }
                 // SoundCloud broke off right at the connection: in «Авто» the bypass turns on, asked again at once
@@ -364,6 +370,13 @@ impl HttpClient {
         self.get_bytes_progress(url,profile,auth,|_,_|{}).await
     }
     pub async fn get_bytes_progress(&self, url: &str, profile: Profile, auth: Option<&str>, mut progress:impl FnMut(u64,Option<u64>)+Send) -> AppResult<Vec<u8>> {
+        self.get_bytes_limited_progress(url,profile,auth,512*1024*1024,&mut progress).await
+    }
+    pub async fn get_bytes_limited(&self,url:&str,profile:Profile,max:usize)->AppResult<Vec<u8>> {
+        self.get_bytes_limited_progress(url,profile,None,max,|_,_|{}).await
+    }
+    async fn get_bytes_limited_progress(&self,url:&str,profile:Profile,auth:Option<&str>,max:usize,mut progress:impl FnMut(u64,Option<u64>)+Send)->AppResult<Vec<u8>> {
+        let started=std::time::Instant::now();
         let mut data: Vec<u8> = Vec::new();
         let mut breaks = 0u32;
         let mut stalled = 0u32;
@@ -378,11 +391,12 @@ impl HttpClient {
                 data.clear();
             }
             let total=resp.content_length().and_then(|n|n.checked_add(data.len() as u64));
+            if total.is_some_and(|n|n>max as u64) {return Err(AppError::Network("Ответ превышает лимит загрузки".into()));}
             progress(data.len() as u64,total);
             let cut = loop {
                 // A connection can stay open without delivering another byte.
                 // Bound idle time, rather than the total duration of a healthy download.
-                let chunk = if profile == Profile::Media {
+                let chunk = if matches!(profile,Profile::Media|Profile::PublicMedia) {
                     match tokio::time::timeout(Duration::from_secs(15), resp.chunk()).await {
                         Ok(chunk) => chunk,
                         Err(_) => break Some(AppError::Network(format!("audio body idle timeout ({})", host_of(url)))),
@@ -390,7 +404,7 @@ impl HttpClient {
                 } else { resp.chunk().await };
                 match chunk {
                     Ok(Some(c)) => {
-                        if data.len().saturating_add(c.len())>512*1024*1024 {return Err(AppError::Network("Получен слишком большой ответ сервера (больше 512 МБ)".into()));}
+                        if data.len().saturating_add(c.len())>max {return Err(AppError::Network("Ответ превышает лимит загрузки".into()));}
                         data.extend_from_slice(&c);
                         progress(data.len() as u64,total);
                     }
@@ -398,7 +412,7 @@ impl HttpClient {
                     Err(e) => break Some(AppError::from(e.without_url())),
                 }
             };
-            let Some(e) = cut else { return Ok(data) };
+            let Some(e) = cut else {tracing::debug!(host=host_of(url),path=path_of(url),bytes=data.len(),breaks,ms=started.elapsed().as_millis() as u64,"HTTP body received");return Ok(data);};
             // the address may carry a one-time key: never in the log
             breaks += 1;
             stalled = if data.len() > before { 0 } else { stalled + 1 };
@@ -426,7 +440,7 @@ impl HttpClient {
         }
         let mut file = tokio::fs::File::create(path).await?;
         let mut hash = sha2::Sha256::new();
-        while let Some(chunk) = resp.chunk().await? {
+        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(30),resp.chunk()).await.map_err(|_|AppError::Network("Загрузка модели остановилась на 30 секунд".into()))?? {
             hash.update(&chunk);
             file.write_all(&chunk).await?;
         }
@@ -483,7 +497,9 @@ fn retry_after(resp: &Response) -> Option<Duration> {
 /// Host only — full URLs carry client_id / track_authorization and must not hit the logs.
 /// The path of a URL without the query (no ids or tokens in the log).
 fn path_of(url: &str) -> String {
-    url::Url::parse(url).ok().map(|u| u.path().to_owned()).unwrap_or_default()
+    url::Url::parse(url).ok().map(|u| {
+        if u.host_str().is_some_and(|h|h.ends_with(".yandex.net"))&&u.path().contains("/music-v2/"){"/music-v2/[signed-audio]".to_owned()}else{u.path().to_owned()}
+    }).unwrap_or_default()
 }
 
 fn host_of(url: &str) -> String {
@@ -504,6 +520,11 @@ mod tests {
         }
     }
 
+    #[test]
+    fn signed_audio_paths_never_enter_diagnostics(){
+        let path=path_of("https://strm-mar-222.strm.yandex.net/music-v2/raw/ysign1=secret/track/flac-mp4?token=secret");
+        assert_eq!(path,"/music-v2/[signed-audio]");assert!(!path.contains("secret"));
+    }
     #[test]
     fn identity_matches_version() {
         let id = BrowserIdentity::new(150);

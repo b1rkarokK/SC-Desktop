@@ -18,9 +18,11 @@ fn error(e: impl std::fmt::Display) -> AppError {
 
 pub struct Engine {
     session: ort::session::Session,
+    _budget:crate::background_work::Permit,
 }
 impl Engine {
     pub fn open(dir: &Path, id: &str) -> AppResult<Self> {
+        let budget=crate::background_work::acquire().ok_or_else(||error("другой анализ ещё выполняется"))?;
         let file = crate::wave_ai::package(id).ok_or_else(|| error("неизвестная модель"))?;
         let runtime =
             crate::wave_ai::package("runtime").ok_or_else(|| error("нет среды выполнения"))?;
@@ -40,15 +42,17 @@ impl Engine {
             .map_err(error)?
             .with_log_level(ort::logging::LogLevel::Error)
             .map_err(error)?
-            .with_intra_threads(2)
+            .with_intra_threads(1)
             .map_err(error)?
             .with_inter_threads(1)
             .map_err(error)?
             .commit_from_file(dir.join(&file.file))
             .map_err(error)?;
-        Ok(Self { session })
+        Ok(Self { session,_budget:budget })
     }
     pub fn compute(&mut self, bytes: &[u8]) -> AppResult<Vec<f32>> {
+        let _compute=crate::background_work::wait().ok_or_else(||error("анализ занят"))?;
+        let _priority=crate::background_work::LowPriority::new();
         let pcm = representative_pcm(bytes)?;
         // Avoid always judging by an intro: use the middle 10 s of the bounded clip.
         let start = pcm.len().saturating_sub(SAMPLES) / 2;

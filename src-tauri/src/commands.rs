@@ -1776,6 +1776,7 @@ pub async fn lyrics_get(state: State<'_, AppState>, track: TrackDto, force: bool
 fn lyrics_dto(track_id: u64, found: Option<lyrics::Lyrics>) -> LyricsDto {
     match found {
         Some(l) => LyricsDto {
+            auto_timed:false,
             track_id,
             found: true,
             source: Some(l.source),
@@ -1789,6 +1790,7 @@ fn lyrics_dto(track_id: u64, found: Option<lyrics::Lyrics>) -> LyricsDto {
             scaled_by: l.scaled_by,
         },
         None => LyricsDto {
+            auto_timed:false,
             track_id,
             found: false,
             source: None,
@@ -1811,6 +1813,27 @@ pub struct HearDto {
     pub lyrics: Option<LyricsDto>,
 }
 
+#[tauri::command]
+pub async fn lyrics_timing(app:AppHandle,state:State<'_,AppState>,player:State<'_,Arc<Player>>,track_id:u64)->Cmd<HearDto>{
+    let none=HearDto{wait:false,lyrics:None};
+    if !crate::hear::supported()||state.config.get().ui["lyricsWordAlign"]==false||player.current().map(|t|t.id)!=Some(track_id){return Ok(none);}
+    let Some((mut lyrics,_))=state.db.lyrics_get(track_id).await? else{return Ok(none);};
+    if !lyrics.found||lyrics.word_level{return Ok(none);}
+    let Some(audio)=player.audio_of(track_id) else{return Ok(HearDto{wait:true,lyrics:None});};
+    let duration=player.current().filter(|t|t.id==track_id).map_or(0,|t|t.duration_ms);
+    if duration==0||duration>600_000{return Ok(none);}
+    let models=crate::portable::data(&app)?.join("models");
+    let small=state.config.get().ui["lyricsHearModel"].as_str()!=Some("base");
+    let heard=crate::hear::timed_words(&state.http(),&models,audio,duration,small,player.inner().clone(),track_id).await?;
+    let Some(heard)=heard else{return Ok(HearDto{wait:player.current().map(|t|t.id)==Some(track_id),lyrics:None});};
+    let Some(lines)=crate::lyrics_word_align::align(&lyrics.lines,&heard) else{return Ok(none);};
+    if player.current().map(|t|t.id)!=Some(track_id){return Ok(none);}
+    lyrics.lines=lines;lyrics.synced=true;lyrics.word_level=true;lyrics.auto_timed=true;lyrics.original=false;lyrics.scaled_by=None;lyrics.length_off_ms=None;
+    state.db.lyrics_put(lyrics.clone()).await?;
+    tracing::info!(track=track_id,words=heard.len(),"lyrics word timings aligned to recording");
+    Ok(HearDto{wait:false,lyrics:Some(lyrics)})
+}
+
 /// No lyrics under the track's name: listen to the track (hear.rs) and look the heard words up.
 /// Once per track; `force` (the "search again" button) tries again.
 #[tauri::command]
@@ -1819,17 +1842,20 @@ pub async fn lyrics_hear(app: AppHandle, state: State<'_, AppState>, player: Sta
     if state.config.get().ui["lyricsHear"] == serde_json::Value::Bool(false) || !crate::hear::supported() {
         return Ok(none);
     }
-    // "2": the search got better in 1.2.1, tracks it gave up on are heard once more
-    let key = format!("lyr:hear2:{}", track.id);
-    if !force && state.db.kv_get::<bool>(&key).await?.is_some() {
+    let small=state.config.get().ui["lyricsHearModel"].as_str()!=Some("base");
+    let key = format!("lyr:hear3:{}:{}",if small{"small"}else{"base"},track.id);
+    if !force && state.db.kv_get::<bool>(&key).await?.is_some_and(|(_,at)|crate::db::cache::now()-at<6*3600) {
         return Ok(none);
     }
     let Some(audio) = player.audio_of(track.id) else { return Ok(HearDto { wait: true, lyrics: None }) };
     let models = crate::portable::data(&app)?.join("models");
     let cyrillic = format!("{}{}", track.artist, track.title).chars().any(|c| ('\u{400}'..='\u{4ff}').contains(&c));
-    let found = crate::hear::find(&state.http(), &state.lyrics, &models, audio, track.duration_ms, cyrillic).await?;
-    state.db.kv_put(&key, &true).await?;
-    let Some(l) = found else { return Ok(none) };
+    let found = crate::hear::find(&state.http(), &state.lyrics, &models, audio, track.duration_ms, cyrillic,small).await?;
+    let l=match found {
+        crate::hear::Heard::Deferred=>return Ok(HearDto{wait:true,lyrics:None}),
+        crate::hear::Heard::NotFound=>{state.db.kv_put(&key,&true).await?;return Ok(none);},
+        crate::hear::Heard::Found(l)=>l,
+    };
     let dto = lyrics_dto(track.id, Some(l));
     tracing::info!(track = track.id, source = ?dto.source, "lyrics found by ear");
     state.db.lyrics_put(dto.clone()).await?;
@@ -1838,14 +1864,11 @@ pub async fn lyrics_hear(app: AppHandle, state: State<'_, AppState>, player: Sta
 
 // ---------------------------------------------------------------- system
 
-/// Opens Genius / SoundCloud / Discord pages in the default browser. Other hosts are refused.
+/// Opens supported music pages and exact Yandex device-login pages in the default browser.
 #[tauri::command]
 pub fn open_external(app: AppHandle, url: String) -> Cmd<()> {
     let parsed = Url::parse(&url)?;
-    let allowed = parsed.scheme() == "https"
-        && parsed.host_str().is_some_and(|h| {
-            ["genius.com", "soundcloud.com", "discord.com"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
-        });
+    let allowed = crate::external_link::allowed(&parsed);
     if !allowed {
         return Err(AppError::Config("этот адрес нельзя открыть".into()));
     }
@@ -1920,7 +1943,9 @@ pub async fn net_check(state: State<'_, AppState>, net_mode: NetMode, proxy: Opt
 pub fn config_set_ui(app: AppHandle, state: State<'_, AppState>, ui: serde_json::Value) -> Cmd<()> {
     let lang_changed = crate::lang::set_from_ui(&ui);
     crate::net::bypass::set_mode_from_ui(&ui);
+    let quality_changed=crate::audio_quality::Mode::from_ui(&state.config.get().ui)!=crate::audio_quality::Mode::from_ui(&ui);
     state.config.update(|c| c.ui = ui)?;
+    if quality_changed {if let Some(player)=app.try_state::<Arc<Player>>() {player.clear_audio_prefetch();}}
     if lang_changed {
         crate::tray::refresh_menu(&app);
     }
@@ -2518,9 +2543,9 @@ pub async fn lyrics_align(state: State<'_, AppState>, player: State<'_, Arc<Play
     let starts: Vec<u64> = lyrics.lines.iter().filter(|l| !l.text.trim().is_empty()).filter_map(|l| l.start_ms).collect();
     let found = tokio::task::spawn_blocking(move || {
         use rodio::Source;
-        let dec = rodio::Decoder::new(std::io::Cursor::new(audio.as_slice().to_vec())).ok()?;
+        let dec = crate::audio_decode::open(audio).ok()?;
         let (channels, rate) = (dec.channels().max(1) as usize, dec.sample_rate().max(1));
-        let samples = crate::fingerprint::mono_resampled(dec.convert_samples::<f32>(), channels, rate, 600);
+        let samples = crate::fingerprint::mono_resampled(dec, channels, rate, 600);
         Some(crate::lyrics_align::align(&samples, &starts))
     })
     .await
@@ -2935,4 +2960,9 @@ pub fn hotkeys_apply(app: AppHandle, hotkeys: serde_json::Value) {
 #[tauri::command]
 pub fn viz_set(app: AppHandle, on: bool) {
     crate::viz::set(&app, on);
+}
+
+#[tauri::command]
+pub async fn track_dates(state:State<'_,AppState>,ids:Vec<u64>)->Cmd<Vec<serde_json::Value>>{
+    if ids.len()>500{return Err(AppError::Config("Слишком много треков в запросе дат".into()));}state.db.track_dates(ids).await
 }

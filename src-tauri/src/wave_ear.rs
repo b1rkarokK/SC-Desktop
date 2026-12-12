@@ -70,7 +70,7 @@ pub fn clear_failures() { *FAILED.lock().unwrap_or_else(|p|p.into_inner()) = Non
 /// Also learn offline, local and public-catalog tracks from bytes the player already has.
 /// Share the worker and hourly budget with network pre-analysis; never delay playback.
 pub fn learn_cached(db: Db, id: u64, bytes: Arc<Vec<u8>>, settings: crate::wave_ai::WaveSettings, ai: Arc<crate::wave_ai::WaveAi>) {
-    if !settings.background || settings.model == "basic" || !ai.ready(&settings.model) || crate::autopause::busy() { return; }
+    if crate::background_work::active()||!settings.background || settings.model == "basic" || !ai.ready(&settings.model) || crate::autopause::busy() { return; }
     let epoch = ai.generation.load(Ordering::SeqCst);
     let key = crate::wave_ai::cache_key(&settings.model);
     tauri::async_runtime::spawn(async move {
@@ -118,7 +118,7 @@ fn at_low_priority<T>(f: impl FnOnce() -> T) -> T {
 
 /// Listens to up to `PER_RUN` of `candidates` (best first) in the background. Returns at once.
 pub fn warm(sc: SoundCloud, db: Db, candidates: Vec<ScTrack>, settings: crate::wave_ai::WaveSettings, ai: Arc<crate::wave_ai::WaveAi>, embeddings: &HashSet<u64>) {
-    if !settings.background || crate::autopause::busy() { return; }
+    if crate::background_work::active()||!settings.background || crate::autopause::busy() { return; }
     let neural = settings.model != "basic" && ai.ready(&settings.model);
     let key = crate::wave_ai::cache_key(&settings.model);
     let epoch = ai.generation.load(Ordering::SeqCst);

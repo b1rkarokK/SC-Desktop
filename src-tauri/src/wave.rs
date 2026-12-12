@@ -447,19 +447,20 @@ pub async fn generate(state: &AppState, batch: usize, exclude: &HashSet<u64>) ->
 }
 
 pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64>, gen: Gen) -> AppResult<Vec<TrackDto>> {
-    if gen.context.is_some() {
-        return generate_soundcloud_with(state,batch,exclude,gen).await;
+    if batch==0{return Ok(vec![]);}
+    let external_seed=state.db.kv_get::<u64>(crate::catalog_wave::SEED).await?.is_some_and(|(id,_)|id!=0);
+    if !external_seed&&state.config.get().ui["waveExternal"].as_bool()==Some(false) {
+        let out=generate_soundcloud_with(state,batch,exclude,gen).await?;
+        state.wave.note_artists(&out.iter().map(|t|t.user_id).collect::<Vec<_>>());
+        return Ok(out);
     }
-    let seed=state.db.kv_get::<u64>(crate::catalog_wave::SEED).await?.is_some_and(|(id,_)|id!=0);
-    if seed {return crate::catalog_wave::generate(state,batch,exclude,gen.familiar).await;}
-    if state.config.get().ui["waveExternal"].as_bool()==Some(false) {return generate_soundcloud_with(state,batch,exclude,gen).await;}
-    let familiar=gen.familiar;
-    let (sc,catalog)=futures::join!(generate_soundcloud_with(state,batch,exclude,gen),crate::catalog_wave::generate(state,batch,exclude,familiar));
-    let mut catalog=catalog.unwrap_or_default();
-    let mut out=match sc {Ok(v)=>v,Err(_) if !catalog.is_empty()=>vec![],Err(e)=>return Err(e)};
-    let count=if out.is_empty(){batch}else{(batch/4).max(1).min(catalog.len())};
-    catalog.truncate(count);out.truncate(batch.saturating_sub(catalog.len()));
-    for (i,t) in catalog.into_iter().enumerate(){state.wave.reasons.lock().unwrap_or_else(|p|p.into_inner()).insert(t.id,"по вашему вкусу из дополнительного каталога".into());out.insert(((i+1)*3).min(out.len()),t);}
+    let familiar=gen.familiar;let context=gen.context.clone();let mood=gen.mood;
+    let pool_size=batch.saturating_mul(2);
+    let (sc,catalog)=futures::join!(generate_soundcloud_with(state,pool_size,exclude,gen),crate::catalog_wave::generate_with_context(state,pool_size,exclude,familiar,context.as_deref()));
+    let mut candidates=catalog.unwrap_or_default();
+    match sc {Ok(v)=>candidates.extend(v),Err(_) if !candidates.is_empty()=>{},Err(e)=>return Err(e)};
+    let out=crate::catalog_wave::rank_pool(state,candidates,batch,exclude,familiar,context.as_deref(),mood).await?;
+    for t in &out {if crate::catalog_core::is_external(t.id){state.wave.reasons.lock().unwrap_or_else(|p|p.into_inner()).insert(t.id,"по вашему вкусу из дополнительного каталога".into());}}
     state.wave.note_artists(&out.iter().map(|t|t.user_id).collect::<Vec<_>>());
     Ok(out)
 }
@@ -1018,14 +1019,11 @@ async fn generate_soundcloud_with(state: &AppState, batch: usize, exclude: &Hash
         }
     }
 
-    if ctx_tracks.is_empty() {
-        state.wave.note_artists(&mixed.iter().map(|t| t.artist_id()).collect::<Vec<_>>());
-    }
     tracing::info!(seeds = seeds.len(), out = mixed.len(), context = ctx.is_some(), model = model.is_some(), model_ms, "wave batch generated");
     if mixed.is_empty() && ctx.is_some() && gen.familiar {
         // the context ran dry: carry on from the likes rather than stop
         tracing::info!("context wave exhausted, falling back to the likes");
-        return Box::pin(generate_with(state, batch, exclude, Gen { context: None, familiar: true, mood: gen.mood })).await;
+        return Box::pin(generate_soundcloud_with(state, batch, exclude, Gen { context: None, familiar: true, mood: gen.mood })).await;
     }
     Ok(mixed.iter().map(TrackDto::from).collect())
 }

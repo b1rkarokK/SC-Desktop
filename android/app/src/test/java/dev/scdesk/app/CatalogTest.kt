@@ -8,6 +8,14 @@ class CatalogTest {
     private fun audius()=JSONObject("""{"id":"YZv07","title":"Track","duration":45,"permalink":"/artist/song","user":{"id":"DBXOQ","name":"Artist"},"is_streamable":true,"is_available":true,"access":{"stream":true,"download":true},"orig_filename":"claimed.flac"}""")
     private fun archive()=JSONObject("""{"metadata":{"identifier":"test-album","mediatype":"audio","creator":"Artist","licenseurl":"https://creativecommons.org/publicdomain/zero/1.0/","subject":"ambient"},"files":[{"name":"Song.flac","source":"original","size":"4096","length":"03:10"}]}""")
 
+    @Test fun audius_artwork_falls_back_to_other_size_then_artist() {
+        val v=audius().put("artwork",JSONObject().put("150x150","https://node.example.org/track.jpg"))
+        v.getJSONObject("user").put("profile_picture",JSONObject().put("480x480","https://node.example.org/artist.jpg"))
+        assertEquals("https://node.example.org/track.jpg",CatalogApi.audius(v)!!.artwork)
+        v.put("artwork",JSONObject.NULL)
+        assertEquals("https://node.example.org/artist.jpg",CatalogApi.audius(v)!!.artwork)
+    }
+
     @Test fun public_access_does_not_imply_download_permission_or_lossless_quality() {
         val t=CatalogApi.audius(audius())!!
         assertNull(t.quality)

@@ -94,8 +94,8 @@ export class LyricsView {
       const isSection = /^\s*\[.*\]\s*$/.test(line.text) || /^\s*\(.*\)\s*$/.test(line.text) && !l.synced;
       const el = h('div', { class: `ly-line${isSection ? ' ly-section' : ''}${line.text.trim() ? '' : ' ly-gap'}`, dir: 'auto', 'data-line': i });
       const words: RenderedLine['words'] = [];
-      if (wordMode && line.text.trim() && line.start_ms !== null) {
-        for (const w of line.words.length ? line.words : estimateWords(line)) {
+      if (wordMode && line.words.length && line.text.trim() && line.start_ms !== null) {
+        for (const w of line.words) {
           const span = h('span', { class: 'w', text: w.text });
           el.append(span);
           words.push({ el: span, w });
@@ -103,7 +103,7 @@ export class LyricsView {
       } else {
         el.textContent = line.text || ' ';
       }
-      if (!l.synced) el.classList.add('ly-static');
+      if (!l.synced || line.start_ms===null) el.classList.add('ly-static');
       const tr = this.translations?.[i]?.trim();
       if (tr && tr.toLowerCase() !== line.text.trim().toLowerCase()) el.append(h('div', { class: 'ly-tr', dir: 'auto', text: tr }));
       frag.append(el);
@@ -177,48 +177,11 @@ export class LyricsView {
 }
 
 function findLine(lines: RenderedLine[], t: number): number {
-  let lo = 0;
-  let hi = lines.length - 1;
   let ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const s = lines[mid]!.line.start_ms;
-    if (s !== null && s <= t) {
-      ans = mid;
-      lo = mid + 1;
-    } else hi = mid - 1;
-  }
+  let latest=-Infinity;
+  // Automatic alignment can leave unconfirmed lines without timestamps.
+  lines.forEach((r,i)=>{const start=r.line.start_ms;if(start!==null&&start<=t&&start>=latest){latest=start;ans=i;}});
   // skip empty "gap" lines: highlight nothing during instrumental breaks
   if (ans >= 0 && !lines[ans]!.line.text.trim()) return -1;
   return ans;
-}
-
-/** Syllables of a word (vowel groups, Latin and Cyrillic); a word without a vowel ("в", "k") counts as half. */
-function syllables(word: string): number {
-  const groups = word.toLowerCase().match(/[aeiouyаеёиоуыэюяіїє]+/g);
-  return groups ? groups.length : 0.5;
-}
-
-/**
- * Line-level lyrics → word timings. A word takes time by its syllables (not its letters): fast reading is
- * syllable by syllable, and a long consonant cluster is not sung longer. A comma or a dash holds a short breath.
- * When the gap to the next line is about as long as the line takes to say, the words fill all of it (fast rap has
- * no pause to lose); when the gap is much longer (a held note, a pause) they take 80% so the line is not late.
- */
-function estimateWords(line: LyricLine): Word[] {
-  const start = line.start_ms ?? 0;
-  const end = Math.max(start + 400, Math.min(line.end_ms ?? start + 4000, start + 9000));
-  const tokens = line.text.match(/\S+\s*/g) ?? [line.text];
-  const weights = tokens.map((tok) => syllables(tok) + (/[,;:-]\s*$/.test(tok) ? 0.6 : 0));
-  const total = weights.reduce((n, x) => n + x, 0) || 1;
-  const natural = total * 170;
-  const gap = end - start;
-  const span = gap * (gap < natural * 1.8 ? 0.97 : 0.8);
-  let acc = start;
-  return tokens.map((tok, i) => {
-    const d = (span * weights[i]!) / total;
-    const w = { start_ms: Math.round(acc), end_ms: Math.round(acc + d), text: tok };
-    acc += d;
-    return w;
-  });
 }

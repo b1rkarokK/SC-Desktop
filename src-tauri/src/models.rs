@@ -161,6 +161,8 @@ pub struct AuthStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LyricsDto {
+    #[serde(default)]
+    pub auto_timed:bool,
     pub track_id: u64,
     pub found: bool,
     pub source: Option<String>,

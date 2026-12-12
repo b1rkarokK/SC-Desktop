@@ -3,6 +3,16 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.6] - 2026-12-12
+
+- Desktop: connect your Yandex Music account to find YX tracks in search and include them in Wave
+- Search groups the same recording across sources while keeping remixes, covers and other versions separate
+- Choose a source and quality. The normal stream starts separately from FLAC and prepared variants can switch without downloading again
+- Quality offers appear before playback. Background checks for liked tracks resume where they left off
+- Added filters for liked tracks and search. Search history hides on scroll
+- Moved recognition to Lyrics and added indicators to tabs with new settings
+- FLAC is available only when the service offers it for the track and account
+
 ## [1.5.5] - 2026-12-11
 
 - Desktop: the mouse wheel restores sound from mute and adjusts volume in small steps. Volume and mute are synchronized across Windows audio engines.

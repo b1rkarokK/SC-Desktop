@@ -11,9 +11,7 @@
 //! A 30 s Go+ preview is searched for inside a candidate upload: the best
 //! alignment's bit error rate tells whether it's the same recording.
 
-use std::io::Cursor;
-
-use rodio::{Decoder, Source};
+use rodio::Source;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 const RATE: u32 = 11_025;
@@ -37,7 +35,7 @@ pub fn compute(bytes: &[u8]) -> Option<Vec<u16>> {
 /// Like `compute`, for the first `secs` seconds only (a preview sits near the
 /// start of an upload: no need to decode the whole song).
 pub fn compute_head(bytes: &[u8], secs: u32) -> Option<Vec<u16>> {
-    let dec = Decoder::new(Cursor::new(bytes.to_vec())).ok()?;
+    let dec = crate::audio_decode::open(std::sync::Arc::new(bytes.to_vec())).ok()?;
     let channels = dec.channels().max(1) as usize;
     let rate = dec.sample_rate().max(1);
     let samples = mono_resampled(dec.convert_samples::<f32>(), channels, rate, secs.min(MAX_SECS));

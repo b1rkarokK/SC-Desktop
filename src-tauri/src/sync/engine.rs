@@ -1577,6 +1577,7 @@ pub(crate) mod tests {
             let net = Loopback::new();
             let (host, hp) = room("chan-hand", "", &net, "host", true);
             let (anna, ap) = room("chan-hand", "", &net, "anna", false);
+            assert!(wait(|| host.view.lock().unwrap().members.len() == 2, 4000).await, "anna joined before bob");
             let (bob, _bp) = room("chan-hand", "", &net, "bob", false);
             assert!(wait(|| host.view.lock().unwrap().members.len() == 3, 4000).await);
             host.tx.send(Cmd::Enqueue(item(1))).unwrap();

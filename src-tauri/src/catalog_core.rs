@@ -4,8 +4,8 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum Provider { Audius, Archive }
-impl Provider {pub fn key(&self)->&'static str {match self {Self::Audius=>"audius",Self::Archive=>"archive"}}}
+pub enum Provider { Audius, Archive, Yandex }
+impl Provider {pub fn key(&self)->&'static str {match self {Self::Audius=>"audius",Self::Archive=>"archive",Self::Yandex=>"yandex"}}}
 
 pub const EXTERNAL_BASE: u64 = 1 << 48;
 pub fn is_external(id:u64)->bool { (EXTERNAL_BASE..(EXTERNAL_BASE*2)).contains(&id) }
@@ -17,6 +17,9 @@ pub struct Origin { pub reference:SourceRef, pub capabilities:Capabilities, #[se
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRef { pub provider: Provider, pub id: String }
 impl SourceRef {
+    pub fn yandex(id:&str)->Option<Self>{
+        (!id.is_empty()&&id.len()<=24&&id.bytes().all(|b|b.is_ascii_digit())).then(||Self{provider:Provider::Yandex,id:id.into()})
+    }
     pub fn audius(id: &str) -> Option<Self> {
         (!id.is_empty() && id.len()<=64 && id.bytes().all(|b|b.is_ascii_alphanumeric()))
             .then(||Self {provider:Provider::Audius,id:id.into()})
@@ -63,6 +66,8 @@ pub struct Track {
     pub artwork_url:Option<String>,
     pub permalink_url:String,
     pub genre:Option<String>,
+    #[serde(default)]
+    pub published_at:Option<String>,
     pub capabilities:Capabilities,
     /// A filename is not proof of codec, bitrate or lossless provenance.
     pub original_filename:Option<String>,

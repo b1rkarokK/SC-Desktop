@@ -44,8 +44,13 @@ object CatalogApi {
         val downloadable=flag(v,"is_downloadable") && flag(v,"is_original_available") && !flag(v,"is_download_gated") && access.optBoolean("download")
         val duration=v.optLong("duration").takeIf { it in 1..86400 } ?: return null
         val genre=text(v,"genre")
+        val artwork=listOf(v.optJSONObject("artwork"),user.optJSONObject("profile_picture")).firstNotNullOfOrNull { images ->
+            listOf("480x480","1000x1000","150x150").firstNotNullOfOrNull { size -> images?.let { text(it,size) }?.takeIf { raw ->
+                runCatching { val u=raw.toHttpUrl(); u.isHttps && u.username.isEmpty() && u.password.isEmpty() && u.port==443 }.getOrDefault(false)
+            } }
+        }
         return Track(TrackSources.identity("audius",id),text(v,"title") ?: return null,text(user,"name") ?: text(user,"handle") ?: return null,
-            duration*1000,v.optJSONObject("artwork")?.let { text(it,"480x480") }?.takeIf { it.startsWith("https://") },TrackSources.identity("audius",artistId,2),
+            duration*1000,artwork,TrackSources.identity("audius",artistId,2),
             genre ?: "",origin("audius",id,downloadable),null,"https://audius.co$permalink",genre)
     }
     fun archive(item: String, root: JSONObject): List<Track> {

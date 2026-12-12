@@ -1,4 +1,4 @@
-//! Artwork cache: files named by SHA-256 of the URL, LRU-evicted at 200 MB.
+//! Artwork cache: files named by SHA-256 of the URL, LRU-evicted at 12 MB.
 //! Served to the WebView through the `cover://` URI scheme, so images never
 //! touch the network from the WebView itself and the CSP stays `'self'`-only.
 
@@ -12,7 +12,6 @@ use tauri::{
     http::{header, Request, Response, StatusCode},
     Manager, UriSchemeContext, UriSchemeResponder, Wry,
 };
-use url::Url;
 
 use crate::{
     db::Db,
@@ -39,7 +38,10 @@ impl CoverCache {
     }
 
     pub async fn get(&self, http: &HttpClient, url: &str) -> AppResult<Vec<u8>> {
-        validate(url)?;
+        if !crate::cover_policy::public_image_url(url) ||
+            (!crate::cover_policy::soundcloud_cdn(url) && !self.db.catalog_cover_known(url.to_owned()).await?) {
+            return Err(AppError::Other("cover host not allowed".into()));
+        }
         let key = hex::encode(Sha256::digest(url.as_bytes()));
         let path = self.dir.join(&key);
 
@@ -48,7 +50,8 @@ impl CoverCache {
             return Ok(bytes);
         }
 
-        let bytes = http.get_bytes(url, Profile::Image, None).await?;
+        let profile=if crate::cover_policy::soundcloud_cdn(url){Profile::Image}else{Profile::PublicMedia};
+        let bytes = http.get_bytes_limited(url, profile, MAX_IMAGE_BYTES).await?;
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(AppError::Other("cover too large".into()));
         }
@@ -120,17 +123,6 @@ impl CoverCache {
             self.db.cover_delete(keys).await?;
         }
         Ok(())
-    }
-}
-
-/// Only SoundCloud's image CDN — the scheme handler must not become an open proxy.
-fn validate(url: &str) -> AppResult<()> {
-    let u = Url::parse(url)?;
-    let ok = u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".sndcdn.com"));
-    if ok {
-        Ok(())
-    } else {
-        Err(AppError::Other("cover host not allowed".into()))
     }
 }
 

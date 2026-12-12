@@ -153,6 +153,8 @@ export class LyricsPanel {
         this.url = l.url;
         this.extBtn.hidden = !l.url;
         this.footer.textContent = T('Источник: {0}{1}', SOURCE_NAMES[l.source ?? ''] ?? l.source, l.original ? T(' · текст оригинала') : l.word_level ? T(' · по словам') : l.synced ? T(' · по строкам') : '');
+        if(l.auto_timed)this.footer.textContent+=' · '+T('автосинхронизация, приблизительно');
+        if(s.timing)this.footer.textContent+=' · '+T('подстраиваем слова под вокал…');
         if (l.synced && l.original && l.scaled_by) this.footer.textContent += ' · ' + T('тайминги оригинала пересчитаны под темп: ×{0}', l.scaled_by.toFixed(2).replace('.', ','));
         if (l.synced && !l.original && l.length_off_ms) this.footer.textContent += ' · ' + T('тайминги могут быть сдвинуты: версия отличается на {0} с', Math.round(l.length_off_ms / 1000));
         if (l.synced) this.renderNudge(s.track.id);

@@ -226,11 +226,21 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
 type Route = (std::net::IpAddr, u8, std::time::Instant);
 static GOOD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Route>>> = std::sync::LazyLock::new(Default::default);
 static BAD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<Route>>>> = std::sync::LazyLock::new(Default::default);
+static CONNECTING:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String,std::sync::Arc<tokio::sync::Semaphore>>>>=std::sync::LazyLock::new(Default::default);
+fn greeting_failed(host:&str,ip:std::net::IpAddr,strategy:u8){
+    let mut bad=BAD.lock().unwrap_or_else(|e|e.into_inner());let routes=bad.entry(host.into()).or_default();
+    routes.retain(|(p,s,at)|at.elapsed()<std::time::Duration::from_secs(120)&&(*p,*s)!=(ip,strategy));
+    routes.push((ip,strategy,std::time::Instant::now()));
+    drop(bad);
+    let mut good=GOOD.lock().unwrap_or_else(|e|e.into_inner());if good.get(host).is_some_and(|(p,s,_)|(*p,*s)==(ip,strategy)){good.remove(host);}
+}
 
 /// Retry the greeting before exposing server bytes to the TLS client. HTTP requests
 /// and credentials are never replayed. TLS certificate validation stays end to end.
 async fn open_with_answer(host: &str, port: u16, hello: &[u8]) -> std::io::Result<(TcpStream, Vec<u8>)> {
     use std::time::{Duration, Instant};
+    let semaphore=CONNECTING.lock().unwrap_or_else(|e|e.into_inner()).entry(host.into()).or_insert_with(||std::sync::Arc::new(tokio::sync::Semaphore::new(4))).clone();
+    let _permit=semaphore.acquire().await.map_err(std::io::Error::other)?;
     let cached = GOOD
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -311,6 +321,7 @@ async fn open_with_answer(host: &str, port: u16, hello: &[u8]) -> std::io::Resul
                     return Ok(answer);
                 }
                 Ok(Err(error)) => {
+                    if active(){greeting_failed(host,ip,strategy);}
                     tracing::debug!(%host,%ip,strategy,%error,"bypass: greeting failed");
                     last = error;
                 }

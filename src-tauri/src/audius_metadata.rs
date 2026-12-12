@@ -16,10 +16,12 @@ pub fn parse_track(v:&Value)->Option<Track>{
     let title=string(&v["title"])?;let artist=string(&v["user"]["name"]).or_else(||string(&v["user"]["handle"]))?;
     let permalink=v["permalink"].as_str().filter(|s|s.starts_with('/')&&!s.starts_with("//"))
         .map(|p|format!("https://audius.co{p}"))?;
-    let artwork_url=string(&v["artwork"]["480x480"]).filter(|s|url::Url::parse(s).is_ok_and(|u|u.scheme()=="https"&&u.username().is_empty()&&u.password().is_none()));
+    let artwork_url=[&v["artwork"],&v["user"]["profile_picture"]].into_iter()
+        .flat_map(|images|["480x480","1000x1000","150x150"].map(|size|&images[size]))
+        .filter_map(string).find(|s|crate::cover_policy::public_image_url(s));
     Some(Track{id:source.track_id(),user_id:artist_source.artist_id(),source,artist_source,title,artist,duration_ms:duration,
         artwork_url,permalink_url:permalink,genre:string(&v["genre"]),original_filename:string(&v["orig_filename"]),
-        capabilities:Capabilities{stream:true,download_original,local_favorite:true},license_url:None})
+        published_at:string(&v["created_at"]),capabilities:Capabilities{stream:true,download_original,local_favorite:true},license_url:None})
 }
 
 #[cfg(test)]
@@ -44,5 +46,12 @@ mod tests{
         let mut v=sample();v["is_downloadable"]=Value::Bool(true);v["is_original_available"]=Value::Bool(true);
         assert!(parse_track(&v).unwrap().capabilities.download_original);
         v["is_download_gated"]=Value::Bool(true);assert!(!parse_track(&v).unwrap().capabilities.download_original);
+    }
+    #[test]fn artwork_tries_other_sizes_then_artist_avatar(){
+        let mut v=sample();v["artwork"]=serde_json::json!({"480x480":"http://localhost/bad","150x150":"https://node.example.org/track.jpg"});
+        v["user"]["profile_picture"]=serde_json::json!({"480x480":"https://node.example.org/artist.jpg"});
+        assert_eq!(parse_track(&v).unwrap().artwork_url.as_deref(),Some("https://node.example.org/track.jpg"));
+        v["artwork"]=Value::Null;
+        assert_eq!(parse_track(&v).unwrap().artwork_url.as_deref(),Some("https://node.example.org/artist.jpg"));
     }
 }

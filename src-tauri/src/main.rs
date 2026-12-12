@@ -23,6 +23,10 @@ mod release_history;
 mod catalog_core;
 mod catalog_store;
 mod audio_quality;
+mod cover_policy;
+mod quality_match;
+mod quality_upgrade;
+mod lyrics_word_align;
 mod sound_preset;
 mod audio_commands;
 mod mixer_group;
@@ -37,9 +41,11 @@ mod audius_catalog;
 mod archive_metadata;
 mod archive_catalog;
 mod catalog;
+mod yandex_catalog;
 mod catalog_wave;
 mod search_commands;
 mod error;
+mod external_link;
 mod fingerprint;
 mod geniusweb;
 mod genres;
@@ -48,6 +54,7 @@ mod housekeeping;
 mod autopause;
 mod backup;
 mod hotkeys;
+mod inactive_wheel;
 mod viz;
 mod rooms;
 mod sync;
@@ -181,6 +188,7 @@ fn main() {
             updater::start(&handle);
             autostart::sync(&handle);
             commands::start_likes_watch(&handle);
+            library_quality::start(&handle);
             downloads::start_offline_likes(&handle);
             download_queue::start(&handle);
             commands::vpn_resume(&handle);
@@ -284,6 +292,7 @@ fn main() {
             commands::likes_sync,
             commands::likes_count,
             commands::likes_page,
+            commands::track_dates,
             commands::likes_ids,
             commands::like_set,
             commands::playlist_delete,
@@ -312,6 +321,15 @@ fn main() {
             commands::history_playlists,
             search_commands::search_tracks,
             search_commands::search_all,
+            yandex_catalog::yandex_status,
+            yandex_catalog::yandex_auth_begin,
+            yandex_catalog::yandex_auth_poll,
+            yandex_catalog::yandex_auth_cancel,
+            yandex_catalog::yandex_logout,
+            yandex_catalog::yandex_verify,
+            yandex_catalog::yandex_quality_offers,
+            yandex_catalog::quality_offers_saved,
+            library_quality::quality_library_get,
             commands::search_users,
             commands::search_playlists,
             commands::track_page,
@@ -435,6 +453,7 @@ fn main() {
             commands::rooms_live,
             commands::lyrics_align,
             commands::lyrics_hear,
+            commands::lyrics_timing,
             commands::preview_start,
             commands::vpn_get,
             commands::local_list,
@@ -444,6 +463,9 @@ fn main() {
             commands::local_keep,
             commands::local_like,
             commands::storage_info,
+            quality_upgrade::quality_get,
+            quality_upgrade::recording_sources_link,
+            quality_upgrade::quality_select,
             commands::likes_move,
             commands::storage_clear_cache,
             commands::storage_delete_model,
@@ -541,3 +563,10 @@ fn main() {
         }
     }
 }
+
+#[cfg(windows)]
+mod protected_login;
+
+mod background_work;
+
+mod library_quality;

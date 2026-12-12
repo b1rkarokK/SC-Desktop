@@ -135,6 +135,7 @@ async fn window(app: &AppHandle) -> AppResult<WebviewWindow> {
         .additional_browser_args(crate::net::bypass::browser_args()).data_directory(crate::portable::web_dir())
             .title(crate::lang::pick("Проверка SoundCloud", "SoundCloud check"))
             .visible(false)
+            .focused(false)
             .skip_taskbar(true)
             .inner_size(440.0, 620.0)
             .center()

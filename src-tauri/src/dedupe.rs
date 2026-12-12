@@ -80,8 +80,9 @@ fn strip_brackets(s: &str) -> String {
     out
 }
 
-pub fn key(t: &ScTrack) -> TitleKey {
-    let title = t.title.to_lowercase();
+pub fn key(t:&ScTrack)->TitleKey{key_parts(&t.title,&t.uploader(),&t.artist_name())}
+pub fn key_parts(title:&str,uploader:&str,artist:&str)->TitleKey{
+    let title=title.to_lowercase();
     let mut versions = BTreeSet::new();
     for (variants, canon) in VERSIONS {
         if variants.iter().any(|v| contains_word(&title, v)) {
@@ -115,7 +116,7 @@ pub fn key(t: &ScTrack) -> TitleKey {
     let split = |s: &str| -> Vec<String> {
         s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
     };
-    let artist_words = [t.uploader().to_lowercase(), t.artist_name().to_lowercase()]
+    let artist_words = [uploader.to_lowercase(), artist.to_lowercase()]
         .iter()
         .flat_map(|n| split(n))
         .filter(|w| w.chars().count() >= 3)

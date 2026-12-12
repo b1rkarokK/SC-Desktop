@@ -10,6 +10,8 @@ import { ArraySource, VirtualList } from '../virtual_list';
 import { emptyState, sectionTitle, staticTrackList, type View } from './common';
 import { T } from '../i18n';
 import { prefs, updatePrefs } from '../prefs';
+import {groupSearchTracks,rememberSourceGroups} from '../search_groups';
+import {TrackFilters} from '../track_filters';
 
 type Tab = 'all' | 'tracks' | 'users' | 'playlists';
 
@@ -27,8 +29,13 @@ export class SearchView implements View {
   private scroll = 0;
   private provider = h('select', { class: 'input select search-provider', 'aria-label': T('Источник музыки') },
     h('option', { value: 'all', text: T('Все источники') }),
-    h('option', { value: 'soundcloud', text: 'SoundCloud' }), h('option', { value: 'audius', text: 'Audius' }), h('option', { value: 'archive', text: 'Internet Archive' }));
+    h('option', { value: 'soundcloud', text: 'SoundCloud' }), h('option', { value: 'audius', text: 'Audius' }), h('option', { value: 'archive', text: 'Internet Archive' }), h('option', { value: 'yandex', text: 'Яндекс Музыка' }));
   private seq = 0;
+  private rawTracks:Track[]=[];
+  private allResults:Awaited<ReturnType<typeof api.searchAll>>|null=null;
+  private filters=new TrackFilters(()=>void this.applyFilters(),false);
+  private moreButton=h('button',{class:'btn search-load-more',type:'button',hidden:true,text:T('Загрузить ещё результаты')});
+  private filterSeq=0;
   // tracks tab (virtualized, paged)
   private source = new ArraySource<Track>();
   private list: VirtualList<Track>;
@@ -37,7 +44,7 @@ export class SearchView implements View {
 
   constructor() {
     const saved = prefs().search;
-    this.provider.value = ['all','soundcloud','audius','archive'].includes(saved?.provider ?? '') ? saved!.provider! : 'all';
+    this.provider.value = ['all','soundcloud','audius','archive','yandex'].includes(saved?.provider ?? '') ? saved!.provider! : 'all';
     this.provider.addEventListener('change', () => void this.run(true));
     const seen = new Set<string>();
     this.history = (Array.isArray(saved?.history) ? saved.history : []).filter((q): q is string => typeof q === 'string')
@@ -89,7 +96,9 @@ export class SearchView implements View {
     this.list.onRowActivate((i) => api.playTracks(this.source.items, i).catch((e) => toast(errorMessage(e), 'error')));
     const refresh = () => this.list.refresh();
     store.on('player', refresh);
-    store.on('likes', refresh);
+    store.on('quality',()=>void this.applyFilters());
+    this.moreButton.addEventListener('click',()=>void this.more(this.seq));
+    store.on('likes', ()=>{refresh();this.filters.invalidateDates();if(this.filters.active)window.setTimeout(()=>void this.applyFilters(),400);});
     store.on('dislikes', refresh);
 
     const box = h('div', { class: 'search-box' }, icon(I.search), this.input, clear);
@@ -111,8 +120,10 @@ export class SearchView implements View {
       { class: 'view' },
       searchArea,
       h('div', { class: 'tabs-row' }, this.tabs.el, h('div', { class: 'spacer' }), this.provider),
-      this.body,
+      this.filters.el,this.body,this.moreButton,
     );
+    this.el.addEventListener('wheel',()=>this.closeHistory(),{capture:true,passive:true});
+    this.body.addEventListener('scroll',()=>this.closeHistory(),true);
     this.body.append(emptyState(T('Введите название песни или исполнителя.')));
     this.renderHistory();
   }
@@ -182,7 +193,8 @@ export class SearchView implements View {
     if (q && remember) this.history = [q, ...this.history.filter((old) => old.toLowerCase() !== q.toLowerCase())].slice(0, 20);
     this.save();
     this.renderHistory();
-    const seq = ++this.seq;
+    const seq = ++this.seq;this.filterSeq++;this.rawTracks=[];this.allResults=null;this.moreButton.hidden=true;
+    this.filters.el.hidden=this.tabs.value==='users'||this.tabs.value==='playlists';
     if (!q) {
       this.body.replaceChildren(emptyState(T('Введите название песни или исполнителя.')));
       return;
@@ -190,30 +202,19 @@ export class SearchView implements View {
     this.body.replaceChildren(emptyState(T('Поиск…')));
     try {
       const tab = this.tabs.value;
-      if ((this.provider.value === 'audius' || this.provider.value === 'archive') && (tab === 'users' || tab === 'playlists')) {
+      if ((this.provider.value === 'audius' || this.provider.value === 'archive' || this.provider.value === 'yandex') && (tab === 'users' || tab === 'playlists')) {
         this.body.replaceChildren(emptyState(T('В этом источнике доступен поиск треков. Выберите вкладку «Треки».')));
         return;
       }
       if (tab === 'all') {
         const r = await api.searchAll(q, this.provider.value);
         if (seq !== this.seq) return;
-        const s = h('div', { class: 'view-scroll pad' });
-        if (r.users.length) s.append(sectionTitle(T('Артисты')), userChips(r.users.slice(0, 3)));
-        if (r.tracks.length) {
-          const all = h('button', { type: 'button', class: 'btn btn-quiet', text: T('Показать все') });
-          all.addEventListener('click', () => this.tabs.select('tracks', true));
-          s.append(sectionTitle(T('Треки'), all), staticTrackList(r.tracks.slice(0, 8)));
-        }
-        if (r.playlists.length) s.append(sectionTitle(T('Плейлисты')), playlistGrid(r.playlists.slice(0, 4)));
-        if (!r.users.length && !r.tracks.length && !r.playlists.length) s.append(emptyState(T('Ничего не найдено.')));
-        this.body.replaceChildren(s);
+        this.allResults=r;await this.applyFilters();
       } else if (tab === 'tracks') {
         const page = await api.searchTracks(q, 0, this.provider.value);
         if (seq !== this.seq) return;
         this.nextOffset = page.next_offset;
-        this.source = new ArraySource<Track>(page.tracks, () => this.more(seq));
-        this.list.setSource(this.source);
-        this.body.replaceChildren(page.tracks.length ? this.list.el : emptyState(T('Ничего не найдено.')));
+        this.rawTracks=page.tracks;await this.applyFilters();
       } else if (tab === 'users') {
         const users = await api.searchUsers(q);
         if (seq !== this.seq) return;
@@ -228,15 +229,35 @@ export class SearchView implements View {
     }
   }
 
+  private async applyFilters(keepScroll=false):Promise<void>{
+    const request=++this.filterSeq;const seq=this.seq;const tab=this.tabs.value;
+    if(tab!=='all'&&tab!=='tracks')return;
+    const items=tab==='all'?this.allResults?.tracks??[]:this.rawTracks;
+    try{if(this.filters.active)await this.filters.loadDates(items);}catch(e){if(request===this.filterSeq)toast(errorMessage(e),'error');return;}
+    if(request!==this.filterSeq||seq!==this.seq)return;
+    const tracks=groupSearchTracks(this.filters.apply(items));rememberSourceGroups(tracks);this.filters.setCount(tracks.length,items.length,true);
+    if(tab==='all'){
+      const r=this.allResults;if(!r)return;const s=h('div',{class:'view-scroll pad'});
+      if(r.users.length)s.append(sectionTitle(T('Артисты')),userChips(r.users.slice(0,3)));
+      if(tracks.length){const all=h('button',{class:'btn btn-quiet',type:'button',text:T('Показать все')});all.addEventListener('click',()=>this.tabs.select('tracks',true));s.append(sectionTitle(T('Треки'),all),staticTrackList(tracks.slice(0,8)));}
+      if(r.playlists.length)s.append(sectionTitle(T('Плейлисты')),playlistGrid(r.playlists.slice(0,4)));
+      if(!tracks.length&&!r.users.length&&!r.playlists.length)s.append(emptyState(T('Ничего не найдено с такими фильтрами.')));
+      this.body.replaceChildren(s);this.moreButton.hidden=true;
+    }else{
+      this.source=new ArraySource<Track>(tracks,()=>this.filters.active?Promise.resolve(false):this.more(seq));if(keepScroll)this.list.replaceSource(this.source);else this.list.setSource(this.source);
+      this.body.replaceChildren(tracks.length?this.list.el:emptyState(T('Ничего не найдено с такими фильтрами.')));this.moreButton.hidden=this.nextOffset===null;
+    }
+  }
+
   private async more(seq: number): Promise<boolean> {
     if (this.busy === seq || this.nextOffset === null || seq !== this.seq) return false;
-    this.busy = seq;
+    this.busy = seq;this.moreButton.disabled=true;
     try {
       const page = await api.searchTracks(this.query, this.nextOffset, this.provider.value);
       if (seq !== this.seq) return false;
       this.nextOffset = page.next_offset;
-      this.source.items.push(...page.tracks);
-      this.list.refresh();
+      this.rawTracks.push(...page.tracks);
+      await this.applyFilters(true);
       return page.tracks.length > 0;
     } catch (e) {
       if (seq !== this.seq) return false;
@@ -244,7 +265,7 @@ export class SearchView implements View {
       this.nextOffset = null;
       return false;
     } finally {
-      if (this.busy === seq) this.busy = 0;
+      if (this.busy === seq) {this.busy = 0;this.moreButton.disabled=false;}
     }
   }
 }

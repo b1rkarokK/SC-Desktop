@@ -16,6 +16,9 @@ impl AsRef<[u8]> for Shared {
     }
 }
 
+#[path="lossless.rs"]
+mod lossless;
+
 pub type Samples = Box<dyn Source<Item = f32> + Send>;
 
 /// Ogg with an Opus stream inside.
@@ -25,6 +28,7 @@ pub fn is_opus(data: &[u8]) -> bool {
 
 /// Samples of any format the app plays.
 pub fn open(data: Arc<Vec<u8>>) -> Result<Samples, String> {
+    if data.starts_with(b"fLaC") || data.get(4..8)==Some(b"ftyp") {return lossless::FloatDecoder::new(data).map(|s|Box::new(s) as Samples); }
     if is_opus(&data) {
         return Opus::new(data).map(|o| Box::new(o) as Samples);
     }

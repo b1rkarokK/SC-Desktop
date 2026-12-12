@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "sc-desk"
-version = "1.5.5"
+version = "1.5.6"
 dependencies = [
  "audiopus",
  "base64 0.22.1",
@@ -4555,6 +4555,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "symphonia",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

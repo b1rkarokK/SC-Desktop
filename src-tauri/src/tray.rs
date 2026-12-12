@@ -122,6 +122,7 @@ pub fn show_main(app: &AppHandle) {
             }
         }
     };
+    crate::inactive_wheel::attach(&window);
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
@@ -130,6 +131,7 @@ pub fn show_main(app: &AppHandle) {
 /// Tray mode: the window — and every WebView2 process with it — is destroyed,
 /// so in the tray only the Rust core (player, Discord, hotkeys) is running.
 pub fn hide_main(app: &AppHandle) {
+    crate::inactive_wheel::detach();
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.destroy();
         tracing::debug!("main window destroyed (tray mode)");

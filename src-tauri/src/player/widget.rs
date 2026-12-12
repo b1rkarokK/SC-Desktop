@@ -338,6 +338,7 @@ async fn ensure_window(
         .additional_browser_args(crate::net::bypass::browser_args()).data_directory(crate::portable::web_dir())
             .title("SoundCloud")
             .visible(false)
+            .focused(false)
             .skip_taskbar(true)
             .inner_size(400.0, 200.0)
             .on_navigation(move |url| {

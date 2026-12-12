@@ -36,6 +36,8 @@ try {
  await input.click();assert(await page.locator('.search-history').isVisible());
  const styles=await page.locator('.search-history').evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.borderTopWidth,s.boxShadow]});
  assert.deepEqual(styles,['rgba(0, 0, 0, 0)','0px','none']);
+ await page.locator('.view-body').dispatchEvent('wheel',{deltaY:200});assert(await page.locator('.search-history').isHidden());
+ await page.waitForTimeout(500);assert(await page.locator('.search-history').isHidden());await input.click();assert(await page.locator('.search-history').isVisible());
  const first=await page.locator('.search-history-item').nth(0).boundingBox(),second=await page.locator('.search-history-item').nth(1).boundingBox();
  assert.equal(first.x,second.x);assert(second.y>=first.y+first.height,'queries must be stacked vertically');
  assert.deepEqual(await page.locator('.search-history-query').allTextContents(),['Beta','Alpha']);

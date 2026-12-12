@@ -15,7 +15,9 @@ import { mb } from './profile';
 import { currentLang, setLang, T, type Lang } from '../i18n';
 import qrcode from 'qrcode-generator';
 import { WaveSettingsPanel } from './wave_settings';
-import { SoundSettingsPanel } from './sound_settings';
+import {newFeatureGroup} from '../new_feature';
+import { SoundSettingsPanel,LyricsRecognitionPanel } from './sound_settings';
+import { YandexPanel } from './yandex_settings';
 import { ReleaseHistoryPanel } from './release_history';
 import { HOTKEY_ACTIONS, hotkeys, recorder, resetCombos, setInGames, setMiniClickSecs } from '../hotkeys';
 
@@ -79,20 +81,24 @@ export class SettingsView implements View {
   private themeBox = h('div');
   private langBox = h('div');
   private hotkeysBox = h('div');
+  private soundBehaviorBox=h('div');
+  private streamingBox=h('div');
+  private privacyBox=h('div');
   private wavePanel = new WaveSettingsPanel();
+  private yandexPanel = new YandexPanel();
   private releasePanel=new ReleaseHistoryPanel();
 
   constructor() {
     // categories: a list on the left, one category's settings on the right (the last one is remembered)
     const cats: [string, string, HTMLElement[]][] = [
-      ['account', T('Аккаунт'), [this.account]],
+      ['account', T('Аккаунт'), [this.account,this.privacyBox]],
       ['look', T('Внешний вид'), [this.themeBox, this.langBox]],
       ['keys', T('Клавиши'), [this.hotkeysBox]],
       ['wave', T('Моя волна'), [this.wavePanel.el]],
-      ['sound', T('Звук'), [new SoundSettingsPanel().el]],
+      ['sound', T('Звук'), [new SoundSettingsPanel().el,this.soundBehaviorBox]],
       ['lyrics', T('Тексты'), [this.lyricsBox]],
       ['net', T('Сеть'), [this.netBox]],
-      ['apps', T('Интеграции'), [this.phoneBox, this.discordBox]],
+      ['apps', T('Интеграции'), [this.yandexPanel.el, this.phoneBox, this.discordBox,this.streamingBox]],
       ['system', T('Система и память'), [this.systemBox, this.storageBox]],
       ['updates',T('История обновлений'),[this.releasePanel.el]],
     ];
@@ -115,6 +121,7 @@ export class SettingsView implements View {
       panes.scrollTop = 0;
       if (id === 'wave') void this.wavePanel.refresh();
       if (id === 'updates') void this.releasePanel.load();
+      if (id === 'apps') void this.yandexPanel.refresh();
       try {
         localStorage.setItem('scdesk.settings.cat', id);
       } catch {
@@ -127,7 +134,7 @@ export class SettingsView implements View {
       buttons.set(id, b);
       nav.append(b);
       const page = h('div', { class: 'settings', role: 'tabpanel' }, ...boxes);
-      pages.set(id, page);
+      pages.set(id, page);newFeatureGroup(b,page,'settings-'+id);
       panes.append(page);
     }
     this.openCategory=open;
@@ -155,6 +162,7 @@ export class SettingsView implements View {
   }
 
   show(): void {
+    void this.yandexPanel.refresh();
     void this.wavePanel.refresh();
     void listen('lyrics:index', () => void this.refreshIndex());
     this.renderAccount();
@@ -523,6 +531,7 @@ export class SettingsView implements View {
         this.indexRow,
       ),
     );
+    this.lyricsBox.append(new LyricsRecognitionPanel().el);
     void this.refreshIndex();
   }
 
@@ -945,5 +954,9 @@ export class SettingsView implements View {
         h('div', { class: 'row-actions' }, version, h('div', { class: 'spacer' }), check),
       ),
     );
+    const relocate=(box:HTMLElement,title:string,labels:string[])=>{const rows=[...this.systemBox.querySelectorAll<HTMLElement>('.set-row')].filter(el=>labels.includes(el.querySelector('.set-label>div')?.textContent??''));box.replaceChildren(group(title,...rows));};
+    relocate(this.soundBehaviorBox,T('Поведение воспроизведения'),[T('Мгновенный старт защищённых треков'),T('Пауза во время звонка'),T('Пауза в полноэкранной игре'),T('Тише ночью')]);
+    relocate(this.streamingBox,T('Для стрима (OBS)'),[T('Для стрима (OBS)'),T('Адрес страницы'),T('Порт страницы')]);
+    relocate(this.privacyBox,T('Видимость для друзей'),[T('Показывать друзьям, что я слушаю')]);
   }
 }

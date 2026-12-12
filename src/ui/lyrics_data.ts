@@ -1,13 +1,14 @@
 // Lyrics for the current track, shared by the side panel and the fullscreen view.
 import { api, errorMessage, type Lyrics, type Track } from './api';
 import { prefs, updatePrefs } from './prefs';
+import { T } from './i18n';
 
 export type LyricsState =
   | { kind: 'idle' }
   | { kind: 'loading'; track: Track }
   /** no lyrics under the name: the app is listening to the track to find the song by its words */
   | { kind: 'hearing'; track: Track }
-  | { kind: 'ready'; track: Track; lyrics: Lyrics }
+  | { kind: 'ready'; track: Track; lyrics: Lyrics; timing?:boolean }
   | { kind: 'error'; track: Track; message: string };
 
 type Listener = (s: LyricsState) => void;
@@ -22,6 +23,7 @@ class LyricsData {
   private shifts = new Map<number, number>();
   /** ms the sound says the lyrics of a track are off by (lyrics_align) */
   private autos = new Map<number, number>();
+  private timingTried=new Set<number>();
 
   /** Everything the lyrics of a track are moved by: stand-in, the sound, and the user's own nudge. */
   private total(id: number): number {
@@ -93,6 +95,7 @@ class LyricsData {
   }
 
   reload(): void {
+    if(this.track)this.timingTried.delete(this.track.id);
     void this.load(true);
   }
 
@@ -113,21 +116,31 @@ class LyricsData {
 
   private ready(track: Track, lyrics: Lyrics): void {
     this.set({ kind: 'ready', track, lyrics });
-    if (lyrics.found && lyrics.synced && !lyrics.original && !this.autos.has(track.id)) void this.align(track);
+    if(lyrics.found&&!lyrics.word_level&&prefs().lyricsWordAlign!==false&&!this.timingTried.has(track.id)){this.timingTried.add(track.id);void this.timeWords(track,this.seq);}
+    if (lyrics.found && lyrics.synced && !lyrics.original && !lyrics.auto_timed && !this.autos.has(track.id)) void this.align(track);
+  }
+  private async timeWords(track:Track,seq:number):Promise<void>{
+    for(const delay of [1000,7000,15000,30000]){
+      await new Promise(r=>window.setTimeout(r,delay));if(seq!==this.seq||!this.wanted)return;
+      if(this.state.kind==='ready')this.set({...this.state,timing:true});
+      try{const r=await api.lyricsTiming(track.id);if(seq!==this.seq)return;if(r?.wait)continue;if(r?.lyrics){this.autos.delete(track.id);this.set({kind:'ready',track,lyrics:r.lyrics});}else if(this.state.kind==='ready')this.set({...this.state,timing:false});return;}catch{if(seq===this.seq&&this.state.kind==='ready')this.set({...this.state,timing:false});return;}
+    }
+    if(seq===this.seq&&this.state.kind==='ready')this.set({...this.state,timing:false});
   }
 
   /** Listens to the track (the audio may still be loading, so a few tries) and shows what that finds. */
   private async hear(track: Track, none: Lyrics, force: boolean, seq: number): Promise<void> {
     this.set({ kind: 'hearing', track });
-    for (const wait of [0, 3000, 7000]) {
+    for (const wait of [0, 3000, 7000, 12000, 20000, 20000]) {
       if (wait) await new Promise((r) => window.setTimeout(r, wait));
       if (seq !== this.seq) return;
-      const r = await api.lyricsHear(track, force).catch(() => null);
+      let r;
+      try {r=await api.lyricsHear(track, force);}catch(e){if(seq===this.seq)this.set({kind:'error',track,message:errorMessage(e)});return;}
       if (seq !== this.seq) return;
       if (r?.wait) continue;
       return this.ready(track, r?.lyrics ?? none);
     }
-    if (seq === this.seq) this.ready(track, none);
+    if (seq === this.seq) this.set({kind:'error',track,message:T('Распознавание ещё занято. Повторите поиск позже.')});
   }
 
   private set(s: LyricsState): void {

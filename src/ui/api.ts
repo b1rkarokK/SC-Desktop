@@ -3,7 +3,8 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { T, tr } from './i18n';
 
 export interface Track {
-  origin?: { reference: { provider: 'audius' | 'archive'; id: string }; capabilities: { stream: boolean; download_original: boolean; local_favorite: boolean }; license_url?: string | null };
+  alternatives?: Track[];
+  origin?: { reference: { provider: 'audius' | 'archive' | 'yandex'; id: string }; capabilities: { stream: boolean; download_original: boolean; local_favorite: boolean }; license_url?: string | null };
   quality?: { codec: string; lossless: boolean; bitrate_kbps: number | null; sample_rate: number; bit_depth: number | null } | null;
   id: number;
   title: string;
@@ -231,6 +232,7 @@ export interface LyricLine {
 }
 
 export interface Lyrics {
+  auto_timed?: boolean;
   track_id: number;
   found: boolean;
   source: string | null;
@@ -455,6 +457,7 @@ export const api = {
 
   likesSync: () => invoke<number>('likes_sync'),
   likesCount: () => invoke<number>('likes_count'),
+  trackDates: (ids:number[]) => invoke<{id:number;published_at:string|null;liked_at:string|null}[]>('track_dates',{ids}),
   likesPage: (offset: number, limit: number) => invoke<Track[]>('likes_page', { offset, limit }),
   likesIds: () => invoke<number[]>('likes_ids'),
   autopauseGet: () => invoke<{ call: boolean; game: boolean }>('autopause_get'),
@@ -583,6 +586,7 @@ export const api = {
   previewStart: (track: Track) => invoke<void>('preview_start', { track }),
   previewStop: () => invoke<void>('preview_stop'),
   lyricsHear: (track: Track, force: boolean) => invoke<{ wait: boolean; lyrics: Lyrics | null }>('lyrics_hear', { track, force }),
+  lyricsTiming: (trackId:number) => invoke<{wait:boolean;lyrics:Lyrics|null}>('lyrics_timing',{trackId}),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
 
   configGet: () => invoke<AppConfig>('config_get'),
@@ -650,10 +654,11 @@ export const api = {
 
 export type CoverSize = 't67x67' | 't300x300' | 't500x500';
 
-/** Artwork goes through the Rust `cover://` cache (SHA-256 keys, LRU 200 MB). */
+/** Artwork goes through the Rust `cover://` cache (SHA-256 keys, LRU 12 MB). */
 export function coverUrl(artwork: string | null | undefined, size: CoverSize): string | null {
   if (!artwork) return null;
-  const sized = artwork.replace(/-(large|small|badge|tiny|mini|crop|original|t\d+x\d+)\.(jpg|png|jpeg)$/, `-${size}.$2`);
+  let sized=artwork;
+  try {if(new URL(artwork).hostname.endsWith('.sndcdn.com')) sized=artwork.replace(/-(large|small|badge|tiny|mini|crop|original|t\d+x\d+)\.(jpg|png|jpeg)$/, `-${size}.$2`);} catch {return null;}
   return convertFileSrc(sized, 'cover');
 }
 

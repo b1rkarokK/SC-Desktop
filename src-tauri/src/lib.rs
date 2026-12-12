@@ -1,5 +1,6 @@
 //! Independently testable Wave components. The desktop bridge lives in the binary.
 pub mod error;
+pub mod external_link;
 pub mod wave_core;
 pub use wave_core as wave_ai;
 pub mod clap_audio;
@@ -20,6 +21,7 @@ pub mod eq_presets;
 pub mod catalog_core;
 pub mod catalog_store;
 pub mod audio_quality;
+pub mod cover_policy;
 pub mod sound_preset;
 pub mod close_guard;
 pub mod mixer_group;
@@ -51,3 +53,8 @@ mod audio_compare;
 mod audio;
 #[cfg(test)]
 pub mod viz;
+
+#[cfg(windows)]
+mod protected_login;
+
+pub mod background_work;

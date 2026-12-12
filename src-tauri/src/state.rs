@@ -24,6 +24,8 @@ pub struct AppState {
     pub lyrics: LyricsState,
     pub likes_syncing: AtomicBool,
     pub downloads: crate::download_queue::Manager,
+    pub quality: crate::quality_upgrade::Manager,
+    pub yandex: crate::yandex_catalog::Yandex,
     /// «Категории» tile covers are being fetched
     pub covers_busy: AtomicBool,
     http: RwLock<Arc<HttpClient>>,
@@ -73,6 +75,7 @@ impl AppState {
             None
         });
 
+        let yandex=crate::yandex_catalog::Yandex::new(app,config.get().ui["yandexRemember"].as_bool().unwrap_or(false));
         let wave = WaveState::default();
         wave.set_no_liked(config.get().wave_no_liked);
         tracing::info!(data = %data_dir.display(), has_credentials = creds.is_some(), "state initialised");
@@ -85,6 +88,8 @@ impl AppState {
             lyrics: LyricsState::default(),
             likes_syncing: AtomicBool::new(false),
             downloads: crate::download_queue::Manager::new(),
+            quality: crate::quality_upgrade::Manager::default(),
+            yandex,
             covers_busy: AtomicBool::new(false),
             http: RwLock::new(Arc::new(http)),
             creds: RwLock::new(creds),

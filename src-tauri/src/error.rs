@@ -11,8 +11,10 @@ pub enum AppError {
     NotAuthorized,
     #[error("Вход в SoundCloud устарел. Откройте Настройки и нажмите «Войти через SoundCloud».")]
     AuthExpired,
-    #[error("Доступ запрещён (403). Если включён VPN или прокси — отключите: SoundCloud блокирует датацентровые IP.")]
+    #[error("Источник отклонил запрос (403). Повторите попытку или проверьте настройки сети.")]
     Forbidden,
+    #[error("{provider}: источник отклонил запрос ({status}). Запасные узлы тоже недоступны; повторите позже.")]
+    SourceHttp {provider:&'static str,status:u16},
     #[error("Сервер ограничил частоту запросов (429). Повторите позже.")]
     RateLimited,
     #[error("Достигнут суточный лимит потоков ({0} за 24 часа). Лимит SoundCloud — 15 000.")]
@@ -45,6 +47,7 @@ impl AppError {
             Self::NotAuthorized => "not_authorized",
             Self::AuthExpired => "auth_expired",
             Self::Forbidden => "forbidden",
+            Self::SourceHttp {..} => "source_http",
             Self::RateLimited => "rate_limited",
             Self::StreamQuota(_) => "stream_quota",
             Self::NotFound => "not_found",

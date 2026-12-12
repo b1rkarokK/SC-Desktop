@@ -200,6 +200,7 @@ impl Db {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         crate::catalog_store::migrate(&conn)?;
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS catalog_artwork ON tracks(artwork_url) WHERE origin_json IS NOT NULL;")?;
         // "lyrics not found" is retried once per launch: sources and matching improve
         conn.execute("DELETE FROM lyrics2 WHERE found = 0", [])?;
         // rows without a key (a damaged file salvaged row by row) break the readers
@@ -435,6 +436,14 @@ impl Db {
             .map(|n| n as u64)
     }
 
+    pub async fn track_dates(&self,ids:Vec<u64>)->AppResult<Vec<serde_json::Value>>{
+        if ids.is_empty(){return Ok(vec![]);}
+        self.run(move|c|{let placeholders=vec!["?";ids.len()].join(",");let mut stmt=c.prepare(&format!("SELECT t.id,COALESCE(json_extract(c.json,'$.published_at'),json_extract(t.json,'$.created_at')), (SELECT liked_at FROM likes WHERE track_id=t.id) FROM tracks t LEFT JOIN catalog_sources c ON c.track_id=t.id WHERE t.id IN ({placeholders})"))?;
+            let rows=stmt.query_map(rusqlite::params_from_iter(ids.iter().map(|id|*id as i64)),|r|Ok(serde_json::json!({"id":r.get::<_,i64>(0)? as u64,"published_at":r.get::<_,Option<String>>(1)?,"liked_at":r.get::<_,Option<String>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)}).await
+    }
+    pub async fn quality_next_like(&self,prefix:String)->AppResult<Option<TrackDto>>{
+        self.run(move|c|c.query_row(&format!("SELECT {TRACK_COLS} FROM likes l JOIN tracks t ON t.id=l.track_id WHERE NOT EXISTS(SELECT 1 FROM kv WHERE key=?1 || t.id) AND NOT EXISTS(SELECT 1 FROM kv WHERE key=?2 || t.id AND fetched_at>?3) ORDER BY l.position LIMIT 1"),params![prefix,format!("retry:{prefix}"),now()-3600],row_to_dto).optional()).await
+    }
     pub async fn likes_page(&self, offset: u32, limit: u32) -> AppResult<Vec<TrackDto>> {
         self.run(move |c| {
             let mut st = c.prepare_cached(&format!(
@@ -1062,6 +1071,9 @@ impl Db {
         self.run(|c| crate::wave_cache::clear(c)).await
     }
 
+    pub async fn kv_prefix<T:serde::de::DeserializeOwned+Send+'static>(&self,prefix:&str)->AppResult<Vec<T>>{
+        let prefix=format!("{prefix}%");self.run(move|c|{let mut stmt=c.prepare("SELECT json FROM kv WHERE key LIKE ?1")?;let rows=stmt.query_map([prefix],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows.iter().filter_map(|s|serde_json::from_str(s).ok()).collect())}).await
+    }
     pub async fn kv_get<T: serde::de::DeserializeOwned + Send + 'static>(&self, key: &str) -> AppResult<Option<(T, i64)>> {
         let key = key.to_owned();
         let row = self
@@ -1257,6 +1269,10 @@ impl Db {
 
     // ------------------------------------------------------- cover index
 
+    pub async fn catalog_cover_known(&self, url:String)->AppResult<bool> {
+        self.run(move|c|c.query_row("SELECT EXISTS(SELECT 1 FROM tracks WHERE artwork_url=?1 AND origin_json IS NOT NULL)",[url],|r|r.get(0))).await
+    }
+
     pub async fn cover_touch(&self, key: String) -> AppResult<()> {
         self.run(move |c| {
             c.execute("UPDATE covers SET last_access = ?1 WHERE key = ?2", params![now(), key]).map(|_| ())
@@ -1392,6 +1408,52 @@ fn today_local() -> String {
 #[cfg(test)]
 mod stats_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_exact_catalog_artwork_is_registered_for_external_cache() {
+        let db=Db::open(Path::new(":memory:")).unwrap();
+        let mut track=crate::audius_metadata::parse_track(&serde_json::json!({"id":"coverTest","title":"Track","duration":30,"permalink":"/artist/song","user":{"id":"artist","name":"Artist"},"is_streamable":true,"is_available":true,"access":{"stream":true}})).unwrap();
+        let url="https://node.example.org/track-large.jpg";
+        track.artwork_url=Some(url.into());
+        assert!(!db.catalog_cover_known(url.into()).await.unwrap());
+        db.catalog_put(vec![track]).await.unwrap();
+        assert!(db.catalog_cover_known(url.into()).await.unwrap());
+        assert!(!db.catalog_cover_known("https://node.example.org/other.jpg".into()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn quality_scan_resumes_and_retries_without_restarting_the_library(){
+        let path=std::env::temp_dir().join(format!("scdesk-quality-scan-{:016x}.sqlite",rand::random::<u64>()));
+        let prefix="quality:scan:test-v1:".to_owned();
+        {
+            let db=Db::open(&path).unwrap();
+            let tracks=(1..=3).map(|id|serde_json::from_value(serde_json::json!({"id":id,"title":format!("Track {id}"),"duration":180000})).unwrap()).collect();
+            db.upsert_tracks(tracks).await.unwrap();db.replace_likes((1..=3).map(|id|(id,"2026-12-12".into())).collect()).await.unwrap();
+            assert_eq!(db.quality_next_like(prefix.clone()).await.unwrap().unwrap().id,1);
+            db.kv_put("quality:scan:test-v1:1",&true).await.unwrap();
+            db.kv_put("retry:quality:scan:test-v1:2",&true).await.unwrap();
+            assert_eq!(db.quality_next_like(prefix.clone()).await.unwrap().unwrap().id,3);
+        }
+        {
+            let db=Db::open(&path).unwrap();assert_eq!(db.quality_next_like(prefix.clone()).await.unwrap().unwrap().id,3);
+            db.kv_put("quality:scan:test-v1:3",&true).await.unwrap();assert!(db.quality_next_like(prefix).await.unwrap().is_none());
+            assert_eq!(db.quality_next_like("quality:scan:test-v2:".into()).await.unwrap().unwrap().id,1);
+            db.kv_put("quality:verified:1",&serde_json::json!({"codec":"FLAC"})).await.unwrap();
+            let matches:Vec<serde_json::Value>=db.kv_prefix("quality:verified:").await.unwrap();assert_eq!(matches.len(),1);assert_eq!(matches[0]["codec"],"FLAC");
+        }
+        let _=std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn publication_and_like_dates_remain_separate_and_missing_dates_stay_unknown(){
+        let db=Db::open(Path::new(":memory:")).unwrap();
+        let tracks=vec![serde_json::from_value(serde_json::json!({"id":1,"title":"Track","created_at":"2020-02-03T00:00:00Z"})).unwrap(),serde_json::from_value(serde_json::json!({"id":2,"title":"Unknown date"})).unwrap()];
+        db.upsert_tracks(tracks).await.unwrap();db.replace_likes(vec![(1,"2026-12-12T00:00:00Z".into())]).await.unwrap();
+        let rows=db.track_dates(vec![1,2]).await.unwrap();let first=rows.iter().find(|r|r["id"]==1).unwrap();assert_eq!(first["published_at"],"2020-02-03T00:00:00Z");assert_eq!(first["liked_at"],"2026-12-12T00:00:00Z");
+        let unknown=rows.iter().find(|r|r["id"]==2).unwrap();assert!(unknown["published_at"].is_null());assert!(unknown["liked_at"].is_null());
+        let external=crate::audius_metadata::parse_track(&serde_json::json!({"id":"dated","title":"Public track","duration":90,"created_at":"2024-04-05T00:00:00Z","permalink":"/artist/song","user":{"id":"artist","name":"Artist"},"is_streamable":true,"is_available":true,"access":{"stream":true}})).unwrap();
+        let id=external.id;assert_eq!(external.published_at.as_deref(),Some("2024-04-05T00:00:00Z"));db.catalog_put(vec![external.clone()]).await.unwrap();assert_eq!(db.track_dates(vec![id]).await.unwrap()[0]["published_at"],"2024-04-05T00:00:00Z");
+    }
 
     #[test]
     fn civil_days() {

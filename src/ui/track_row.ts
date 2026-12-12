@@ -9,6 +9,8 @@ import { store } from './store';
 import type { RowRenderer } from './virtual_list';
 import { T } from './i18n';
 import { showQuality } from './audio_quality';
+import {providerLabels} from './search_groups';
+import {requestQualityOffer} from './quality_offers';
 
 export type Density = 'compact' | 'normal' | 'large';
 
@@ -73,10 +75,13 @@ export function trackRowRenderer(): RowRenderer<Track> {
       row.addEventListener('contextmenu', (e) => {
         if (row.__track) trackMenu(e, row.__track, () => row.click());
       });
+      const cover=row.children[1] as HTMLImageElement;
+      cover.addEventListener('error',()=>{cover.style.visibility='hidden';});
+      cover.addEventListener('load',()=>{cover.style.visibility='';});
       return row;
     },
     update(el, track, index) {
-      if(track) track=store.trackDetails.get(track.id) ?? track;
+      if(track){const known=store.trackDetails.get(track.id);if(known)track={...track,...known,alternatives:track.alternatives};}
       const row = el as RowEl;
       row.__track = track;
       const idx = row.querySelector('.row-num') as HTMLElement;
@@ -86,8 +91,17 @@ export function trackRowRenderer(): RowRenderer<Track> {
       const like = row.querySelector('.row-like') as HTMLButtonElement;
       const dislike = row.querySelector('.row-dislike') as HTMLButtonElement;
       const dur = row.children[5] as HTMLElement;
-      showQuality(row.querySelector('.quality-badge')!,track);
-      row.querySelector('.row-provider')!.textContent=track?.origin?.reference.provider==='audius'?'Audius':track?.origin?.reference.provider==='archive'?'Archive':'';
+      const badge=row.querySelector('.quality-badge') as HTMLElement;
+      showQuality(badge,track);
+      if(track)requestQualityOffer(track);
+      const offer=track&&[track,...(track.alternatives??[])].map(t=>t.quality?.lossless?{codec:t.quality.codec,lossless:true}:store.qualityOffers.get(t.id)).find(o=>o?.lossless);
+      if(badge.hidden&&offer){badge.hidden=false;badge.textContent=offer.codec;badge.dataset.evidence='offered';badge.title=T('YX предлагает этот формат. Файл проверяется при подготовке воспроизведения.');}else{delete badge.dataset.evidence;}
+      const available=track&&store.qualityAvailable.get(track.id);
+      if(available&&(!track?.quality||(available.quality.lossless&&!track.quality.lossless)||(available.quality.lossless===track.quality.lossless&&((available.quality.lossless?(available.quality.bit_depth??0):(available.quality.bitrate_kbps??0))>(track.quality.lossless?(track.quality.bit_depth??0):(track.quality.bitrate_kbps??0)))))){
+        badge.hidden=false;badge.textContent=available.quality.lossless?'FLAC ↑':'HQ ↑';
+        badge.title=T('Подтверждена более качественная версия')+' · '+(available.provider==='yandex'?'YX':available.provider)+' · '+available.quality.codec;
+      }
+      const provider=row.querySelector('.row-provider') as HTMLElement;provider.textContent=track?(track.alternatives?.length?providerLabels(track).join(' · '):track.origin?.reference.provider==='yandex'?'YX':track.origin?.reference.provider==='audius'?'Audius':track.origin?.reference.provider==='archive'?'Archive':''):'';provider.title=track?.alternatives?.length?T('Источники этой записи. Совпадение аудио проверяется перед переключением качества.'):'';
 
       idx.textContent = String(index + 1);
       if (!track) {
@@ -101,7 +115,7 @@ export function trackRowRenderer(): RowRenderer<Track> {
         return;
       }
       row.classList.remove('row-placeholder');
-      row.classList.toggle('row-current', store.currentId() === track.id);
+      row.classList.toggle('row-current', store.currentId() === track.id||!!track.alternatives?.some(a=>a.id===store.currentId()));
       const isDisliked = store.disliked.has(track.id);
       row.classList.toggle('row-disliked', isDisliked);
       title.textContent = track.title;
@@ -122,8 +136,8 @@ export function trackRowRenderer(): RowRenderer<Track> {
 
       const src = coverUrl(track.artwork_url, 't67x67');
       if (src) {
-        if (img.getAttribute('src') !== src) img.src = src;
-      } else img.removeAttribute('src');
+        if (img.getAttribute('src') !== src) {img.style.visibility='';img.src = src;}
+      } else {img.removeAttribute('src');img.style.visibility='hidden';}
     },
   };
 }

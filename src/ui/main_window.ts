@@ -20,6 +20,7 @@ import { SearchView } from './views/search';
 import { SettingsView } from './views/settings';
 import { WaveView } from './views/wave';
 import { T } from './i18n';
+import {newFeatureGroup} from './new_feature';
 import { initCoverAccent } from './cover_accent';
 import { applyDensity } from './track_row';
 import { applyRadius, prefs } from './prefs';
@@ -62,6 +63,7 @@ export class MainWindow {
         router.go({ name: id } as Route);
         b.blur(); // otherwise focus keeps the rail expanded
       });
+      const roots:Partial<Record<Section,HTMLElement>>={settings:this.settings.el,search:this.search.el,likes:this.library.el,wave:this.wave.el};if(roots[id])newFeatureGroup(b,roots[id]!,id);
       this.tabs.set(id, b);
       list.append(b);
     }

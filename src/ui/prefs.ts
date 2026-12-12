@@ -40,7 +40,11 @@ export type VizColor = 'accent' | 'cover' | 'white';
 
 export interface UiPrefs {
   search?: { query: string; tab: 'all' | 'tracks' | 'users' | 'playlists'; history: string[]; provider?: string };
-  audioQuality?: 'stream' | 'best';
+  audioQuality?: 'stream' | 'high' | 'lossless' | 'best';
+  qualityStart?: 'instant' | 'wait';
+  seenFeatures?: string[];
+  lyricsHearModel?: 'base' | 'small';
+  lyricsWordAlign?:boolean;
   waveExternal?: boolean;
   collectionFolders?: Record<string, string>;
   collectionPins?: number[];
