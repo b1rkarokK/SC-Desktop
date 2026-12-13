@@ -10,7 +10,7 @@ async function flush(){
   timer=0;if(running||!queued.size)return;
   if(document.visibilityState==='hidden'){timer=window.setTimeout(()=>void flush(),8000);return;}
   running=true;const ids=[...queued].slice(0,4);ids.forEach(id=>{queued.delete(id);attempted.set(id,(attempted.get(id)??0)+1);});
-  try{const offers=await invoke<QualityOffer[]>('yandex_quality_offers',{ids});store.setQualityOffers(offers);for(const id of ids)if(!offers.some(o=>o.track_id===id)&&(attempted.get(id)??0)<3)queued.add(id);}catch{}
+  try{const offers=await invoke<QualityOffer[]>('yandex_quality_offers',{ids});store.setQualityOffers(offers);for(const id of ids)if(!offers.some(o=>o.track_id===id)&&(attempted.get(id)??0)<3)queued.add(id);}catch{for(const id of ids)if((attempted.get(id)??0)<3)queued.add(id);}
   finally{running=false;if(queued.size)timer=window.setTimeout(()=>void flush(),8000);}
 }
 export function restoreQualityOffers(){void invoke<QualityOffer[]>('quality_offers_saved').then(entries=>store.setQualityOffers(entries)).catch(()=>{});}

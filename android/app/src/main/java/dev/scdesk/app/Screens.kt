@@ -94,10 +94,11 @@ fun ScanScreen(app: App, initial: String?, onBack: (() -> Unit)? = null, onLogin
     // the code was read (by the camera here, or by the system, which opened the app with the link)
     fun begin(text: String) {
         val code = PairCode.parse(text)
+        if(code==null){error="Это не QR-код подключения SC Desk. Создайте новый код на компьютере.";return}
         if (code != null && pairing == null) {
-            status = if (code.take) "Передаём вход на компьютер. Подтвердите его там…" else "Ждём подтверждения на компьютере…"
+            status = "Подключаемся к компьютеру…"
             error = null
-            val p = Pairing(app.store, code) { r ->
+            val p = Pairing(app.store, code, progress={ message -> onDoneOnMain(ctx) { status=message } }) { r ->
                 r.onSuccess { onDoneOnMain(ctx) { onDone() } }
                 r.onFailure { e ->
                     onDoneOnMain(ctx) {
@@ -128,7 +129,7 @@ fun ScanScreen(app: App, initial: String?, onBack: (() -> Unit)? = null, onLogin
                     Text("Разрешить", color = C.bg, modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(C.text).padding(horizontal = 20.dp, vertical = 12.dp).pressable { ask.launch(Manifest.permission.CAMERA) })
                 }
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Подключаемся…", color = C.muted) }
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(status, color = C.muted) }
             }
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize().padding(36.dp)) {
                 val len = size.width * .16f
@@ -142,6 +143,7 @@ fun ScanScreen(app: App, initial: String?, onBack: (() -> Unit)? = null, onLogin
             }
         }
         Text(status, color = C.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 16.dp))
+        if(pairing!=null)Text("Отменить подключение",color=C.accent,modifier=Modifier.pressable {pairing?.cancel();pairing=null;status="Наведите камеру на новый QR-код на компьютере"}.padding(vertical=12.dp))
         error?.let { Text(it, color = C.accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
         Text("На компьютере: Настройки, Интеграции, «Подключить телефон» (или «Войти по QR с телефона», если там ещё нет входа).", color = C.faint, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.weight(1f))

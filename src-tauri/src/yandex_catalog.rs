@@ -1,11 +1,17 @@
 //! Authenticated Yandex source via the stock Python library, over private stdio.
-use std::{io::Write,path::PathBuf,process::{Command,Stdio},sync::Mutex,time::{Duration,Instant}};
+use std::{io::{Read,Write},path::PathBuf,process::{Command,Stdio},sync::{Mutex,Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use serde::Serialize;
 use serde_json::{json,Value};
 use tauri::{Manager,State};
 use crate::{catalog_core::{SourceRef,Track,Capabilities},error::{AppError,AppResult},state::AppState};
-struct Device {code:String,expires:Instant}
-pub struct Yandex {root:PathBuf,script:PathBuf,archive:Option<PathBuf>,ready:std::sync::Arc<Mutex<()>>,token:Mutex<Option<String>>,vault:PathBuf,device:Mutex<Option<Device>>,slots:std::sync::Arc<tokio::sync::Semaphore>}
+struct Device {code:String,expires:Instant,generation:u64}
+struct CancelBridge(Arc<AtomicBool>);
+impl Drop for CancelBridge{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+struct BridgeProcess(std::process::Child);
+impl std::ops::Deref for BridgeProcess{type Target=std::process::Child;fn deref(&self)->&Self::Target{&self.0}}
+impl std::ops::DerefMut for BridgeProcess{fn deref_mut(&mut self)->&mut Self::Target{&mut self.0}}
+impl Drop for BridgeProcess{fn drop(&mut self){if self.0.try_wait().ok().flatten().is_none(){let _=self.0.kill();let _=self.0.wait();}}}
+pub struct Yandex {root:PathBuf,script:PathBuf,archive:Option<PathBuf>,ready:std::sync::Arc<Mutex<()>>,token:Mutex<Option<String>>,vault:PathBuf,device:Mutex<Option<Device>>,auth_changes:Mutex<u64>,slots:std::sync::Arc<tokio::sync::Semaphore>,background_slots:Arc<tokio::sync::Semaphore>}
 fn entry()->AppResult<keyring::Entry>{let service=crate::secrets::profile().map(|p|format!("dev.scdesk.app.{p}")).unwrap_or_else(||"dev.scdesk.app".into());Ok(keyring::Entry::new(&service,"yandex")?)}
 impl Yandex {
     pub fn new(app:&tauri::AppHandle,remember:bool)->Self {
@@ -21,25 +27,39 @@ impl Yandex {
         use sha2::{Digest,Sha256};
         let vault=crate::portable::local(app).unwrap_or_else(|_|resources.clone()).join("credentials").join(format!("yandex-{}.dpapi",hex::encode(Sha256::digest(profile.as_bytes()))));
         let token=if remember{load_session(&vault).or_else(||entry().and_then(|e|Ok(e.get_password()?)).ok()).filter(|t|!t.is_empty())}else{None};
-        Self{root,script,archive,ready:std::sync::Arc::new(Mutex::new(())),token:Mutex::new(token),vault,device:Mutex::new(None),slots:std::sync::Arc::new(tokio::sync::Semaphore::new(2))}
+        Self{root,script,archive,ready:std::sync::Arc::new(Mutex::new(())),token:Mutex::new(token),vault,device:Mutex::new(None),auth_changes:Mutex::new(0),slots:std::sync::Arc::new(tokio::sync::Semaphore::new(2)),background_slots:Arc::new(tokio::sync::Semaphore::new(1))}
     }
     pub fn connected(&self)->bool{self.token.lock().unwrap_or_else(|e|e.into_inner()).is_some()}
     pub fn available(&self)->bool{self.script.is_file()&&(self.root.join("python/python.exe").is_file()||self.archive.as_ref().is_some_and(|p|p.is_file()))}
     async fn call(&self,op:&str,params:Value)->AppResult<Value>{
+        self.call_with_priority(op,params,matches!(op,"search"|"offers"|"status")).await
+    }
+    async fn call_with_priority(&self,op:&str,params:Value,background:bool)->AppResult<Value>{
         if !self.available(){return Err(AppError::Config("Компонент Яндекс Музыки не установлен. Переустановите полную сборку SC Desk.".into()));}
-        let slot=self.slots.clone().acquire_owned().await.map_err(|_|AppError::Other("Яндекс: запрос отменён".into()))?;
+        let (slot,background_slot)=acquire_request_slots(self.slots.clone(),self.background_slots.clone(),background).await?;
+        let cancelled=Arc::new(AtomicBool::new(false));let _cancel=CancelBridge(cancelled.clone());
         let token=self.token.lock().unwrap_or_else(|e|e.into_inner()).clone();
         let request=json!({"op":op,"params":params,"token":token});let root=self.root.clone();let script=self.script.clone();let archive=self.archive.clone();let ready=self.ready.clone();
         tauri::async_runtime::spawn_blocking(move||{
             let _slot=slot;
+            let _background_slot=background_slot;
             {let _ready=ready.lock().unwrap_or_else(|e|e.into_inner());if let Some(archive)=archive{prepare_runtime(&root,&archive)?;}}
+            if cancelled.load(Ordering::Acquire){return Err(AppError::Other("Запрос отменён".into()));}
             let mut command=Command::new(root.join("python/python.exe"));command.args(["-I","-B"]).arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-            let mut child=command.spawn()?;
+            // Stdin errors and panics must not leave a Python worker behind.
+            let mut child=BridgeProcess(command.spawn()?);
             if let Some(mut input)=child.stdin.take(){input.write_all(&serde_json::to_vec(&request)?)?;input.write_all(b"\n")?;}
-            let output=child.wait_with_output()?;
-            if !output.status.success()||output.stdout.len()>4*1024*1024{return Err(AppError::Other("Компонент Яндекса завершился с ошибкой".into()));}
-            let result:Value=serde_json::from_slice(&output.stdout)?;
+            let stdout=child.stdout.take().ok_or_else(||AppError::Other("Компонент Яндекса не ответил".into()))?;
+            let reader=std::thread::spawn(move||{let mut bytes=Vec::new();stdout.take(4*1024*1024+1).read_to_end(&mut bytes).map(|_|bytes)});
+            let deadline=Instant::now()+Duration::from_secs(70);
+            let status=loop{
+                if cancelled.load(Ordering::Acquire)||Instant::now()>=deadline{let _=child.kill();let _=child.wait();let _=reader.join();return Err(AppError::Network("Яндекс: запрос отменён или превышено время ожидания".into()));}
+                match child.try_wait(){Ok(Some(status))=>break status,Ok(None)=>std::thread::sleep(Duration::from_millis(50)),Err(e)=>{let _=child.kill();let _=child.wait();let _=reader.join();return Err(e.into());}}
+            };
+            let output=reader.join().map_err(|_|AppError::Other("Компонент Яндекса не ответил".into()))??;
+            if !status.success()||output.len()>4*1024*1024{return Err(AppError::Other("Компонент Яндекса завершился с ошибкой".into()));}
+            let result:Value=serde_json::from_slice(&output)?;
             if result["ok"]!=true {
                 return Err(AppError::Other(match result["error"].as_str().unwrap_or("") {
                     "UnauthorizedError"|"InvalidToken"|"PermissionError"=>"Яндекс: войдите в аккаунт в Настройках → Интеграции",
@@ -60,15 +80,30 @@ impl Yandex {
     }
     pub async fn resolve(&self,source:&SourceRef)->AppResult<(Track,String)>{self.resolve_mode(source,"best").await}
     pub async fn resolve_mode(&self,source:&SourceRef,mode:&str)->AppResult<(Track,String)>{
+        self.resolve_with_priority(source,mode,false).await
+    }
+    pub async fn resolve_mode_background(&self,source:&SourceRef,mode:&str)->AppResult<(Track,String)>{
+        self.resolve_with_priority(source,mode,true).await
+    }
+    async fn resolve_with_priority(&self,source:&SourceRef,mode:&str,background:bool)->AppResult<(Track,String)>{
         if !["stream","high","lossless","best"].contains(&mode){return Err(AppError::NotFound);}
         if source.provider!=crate::catalog_core::Provider::Yandex||SourceRef::yandex(&source.id).is_none(){return Err(AppError::NotFound);}
-        let result=self.call("resolve",json!({"id":source.id,"mode":mode})).await?;
+        let result=self.call_with_priority("resolve",json!({"id":source.id,"mode":mode}),background).await?;
         let track=parse_track(&result["track"]).ok_or(AppError::NotFound)?;
         if track.source!=*source{return Err(AppError::NotFound);}
         let raw=result["url"].as_str().ok_or(AppError::NotFound)?;
         if !media_url(raw){return Err(AppError::UnsupportedStream("Яндекс вернул неизвестный сервер аудио".into()));}
         Ok((track,raw.into()))
     }
+}
+// Background discovery may occupy only one of the two Python workers. The other
+// remains available to resolve the track the user has just selected.
+async fn acquire_request_slots(total:Arc<tokio::sync::Semaphore>,background_slots:Arc<tokio::sync::Semaphore>,background:bool)->AppResult<(tokio::sync::OwnedSemaphorePermit,Option<tokio::sync::OwnedSemaphorePermit>)>{
+    async fn acquire(slots:Arc<tokio::sync::Semaphore>)->AppResult<tokio::sync::OwnedSemaphorePermit>{
+        tokio::time::timeout(Duration::from_secs(8),slots.acquire_owned()).await.map_err(|_|AppError::Network("Яндекс занят другим запросом. Повторите попытку".into()))?.map_err(|_|AppError::Other("Яндекс: запрос отменён".into()))
+    }
+    let background_slot=if background{Some(acquire(background_slots).await?)}else{None};
+    let slot=acquire(total).await?;Ok((slot,background_slot))
 }
 fn prepare_runtime(root:&std::path::Path,archive:&std::path::Path)->AppResult<()> {
     if root.join(".ready").is_file()&&root.join("python/python.exe").is_file(){return Ok(());}
@@ -106,37 +141,51 @@ fn parse_track(v:&Value)->Option<Track>{
 pub async fn yandex_status(state:State<'_,AppState>)->AppResult<Value>{
     let y=&state.yandex;
     if !y.connected(){return Ok(json!({"connected":false,"runtime_available":y.available()}));}
-    let mut result=y.call("status",json!({})).await?;result["runtime_available"]=json!(y.available());Ok(result)
+    let mut result=y.call("status",json!({})).await?;result["runtime_available"]=json!(y.available());result["remembered"]=json!(state.config.get().yandex_remember.unwrap_or(false));Ok(result)
+}
+#[tauri::command]
+pub fn yandex_remember(state:State<'_,AppState>)->AppResult<()> {
+    let _auth=state.yandex.auth_changes.lock().unwrap_or_else(|e|e.into_inner());
+    let token=state.yandex.token.lock().unwrap_or_else(|e|e.into_inner()).clone().ok_or(AppError::NotAuthorized)?;
+    if !save_session(&state.yandex.vault,&token){return Err(AppError::Config("Не удалось сохранить вход в защищённом хранилище Windows".into()));}
+    state.config.update(|c|c.yandex_remember=Some(true))?;Ok(())
 }
 #[tauri::command]
 pub async fn yandex_auth_begin(state:State<'_,AppState>)->AppResult<Value>{
+    let generation={let mut auth=state.yandex.auth_changes.lock().unwrap_or_else(|e|e.into_inner());*auth=auth.wrapping_add(1);*state.yandex.device.lock().unwrap_or_else(|e|e.into_inner())=None;*auth};
     let result=state.yandex.call("auth_begin",json!({})).await?;
     let url=result["url"].as_str().unwrap_or("");
     if !["https://ya.ru/device","https://oauth.yandex.ru/device","https://oauth.yandex.com/device"].contains(&url){return Err(AppError::Other("Яндекс вернул неизвестную страницу входа".into()));}
     let expires=result["expires_in"].as_u64().unwrap_or(300).min(1800);
-    *state.yandex.device.lock().unwrap_or_else(|e|e.into_inner())=Some(Device{code:result["device_code"].as_str().ok_or(AppError::NotFound)?.into(),expires:Instant::now()+Duration::from_secs(expires)});
-    Ok(json!({"code":result["code"],"url":url,"expires_in":expires,"interval":result["interval"]}))
+    let code=result["device_code"].as_str().ok_or(AppError::NotFound)?.to_owned();
+    with_auth_generation(&state.yandex.auth_changes,generation,||{
+        *state.yandex.device.lock().unwrap_or_else(|e|e.into_inner())=Some(Device{code,expires:Instant::now()+Duration::from_secs(expires),generation});
+        json!({"code":result["code"],"url":url,"expires_in":expires,"interval":result["interval"]})
+    }).ok_or_else(||AppError::Other("Вход в Яндекс отменён".into()))
 }
 #[tauri::command]
 pub async fn yandex_auth_poll(state:State<'_,AppState>,remember:bool)->AppResult<Value>{
-    let code={let device=state.yandex.device.lock().unwrap_or_else(|e|e.into_inner());let d=device.as_ref().ok_or_else(||AppError::Other("Начните вход в Яндекс заново".into()))?;
-        if Instant::now()>d.expires{return Err(AppError::Other("Код Яндекса истёк. Начните вход заново".into()));}d.code.clone()};
+    let (code,generation)={let device=state.yandex.device.lock().unwrap_or_else(|e|e.into_inner());let d=device.as_ref().ok_or_else(||AppError::Other("Начните вход в Яндекс заново".into()))?;
+        if Instant::now()>d.expires{return Err(AppError::Other("Код Яндекса истёк. Начните вход заново".into()));}(d.code.clone(),d.generation)};
     let result=state.yandex.call("auth_poll",json!({"device_code":code})).await?;
-    if result["pending"]==true{return Ok(json!({"pending":true}));}
-    let token=result["token"].as_str().filter(|t|!t.is_empty()).ok_or(AppError::NotFound)?.to_owned();
-    let mut device=state.yandex.device.lock().unwrap_or_else(|e|e.into_inner());
-    if device.as_ref().map_or(true,|d|d.code!=code){return Err(AppError::Other("Вход в Яндекс отменён".into()));}
-    let stored=commit_session(&state.yandex.token,token,remember,|token|save_session(&state.yandex.vault,token));
-    let configured=state.config.update(|c|c.ui["yandexRemember"]=json!(stored)).is_ok();
-    *device=None;
-    Ok(json!({"pending":false,"connected":true,"remembered":stored&&configured,"storage_warning":remember&&(!stored||!configured)}))
+    with_auth_generation(&state.yandex.auth_changes,generation,||{
+        let mut device=state.yandex.device.lock().unwrap_or_else(|e|e.into_inner());
+        if device.as_ref().map_or(true,|d|d.code!=code||d.generation!=generation){return Err(AppError::Other("Вход в Яндекс отменён".into()));}
+        if result["pending"]==true{return Ok(json!({"pending":true}));}
+        let token=result["token"].as_str().filter(|t|!t.is_empty()).ok_or(AppError::NotFound)?.to_owned();
+        let stored=commit_session(&state.yandex.token,token,remember,|token|save_session(&state.yandex.vault,token));
+        let configured=state.config.update(|c|c.yandex_remember=Some(stored)).is_ok();
+        *device=None;
+        Ok(json!({"pending":false,"connected":true,"remembered":stored&&configured,"storage_warning":remember&&(!stored||!configured)}))
+    }).ok_or_else(||AppError::Other("Вход в Яндекс отменён".into()))?
 }
 #[tauri::command]
-pub fn yandex_auth_cancel(state:State<'_,AppState>){*state.yandex.device.lock().unwrap_or_else(|e|e.into_inner())=None;}
+pub fn yandex_auth_cancel(state:State<'_,AppState>){let mut auth=state.yandex.auth_changes.lock().unwrap_or_else(|e|e.into_inner());*auth=auth.wrapping_add(1);*state.yandex.device.lock().unwrap_or_else(|e|e.into_inner())=None;}
 #[tauri::command]
 pub fn yandex_logout(state:State<'_,AppState>)->AppResult<Value>{
+    let mut auth=state.yandex.auth_changes.lock().unwrap_or_else(|e|e.into_inner());*auth=auth.wrapping_add(1);
     *state.yandex.token.lock().unwrap_or_else(|e|e.into_inner())=None;*state.yandex.device.lock().unwrap_or_else(|e|e.into_inner())=None;
-    let disabled=state.config.update(|c|c.ui["yandexRemember"]=json!(false)).is_ok();
+    let disabled=state.config.update(|c|c.yandex_remember=Some(false)).is_ok();
     let fallback_deleted=clear_session(&state.yandex.vault);
     let deleted=entry().and_then(|e|{match e.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.into())}}).is_ok();
     if !disabled&&(!deleted||!fallback_deleted){return Err(AppError::Other("Вход завершён для текущего запуска. Не удалось отключить восстановление входа после перезапуска.".into()));}
@@ -144,6 +193,12 @@ pub fn yandex_logout(state:State<'_,AppState>)->AppResult<Value>{
 }
 fn commit_session(token:&Mutex<Option<String>>,value:String,remember:bool,save:impl FnOnce(&str)->bool)->bool{
     let stored=remember&&save(&value);*token.lock().unwrap_or_else(|e|e.into_inner())=Some(value);stored
+}
+// Persisting a completed login and logout/cancel share one short critical section.
+// Network operations happen outside it; a late network response cannot restore a session.
+fn with_auth_generation<T>(changes:&Mutex<u64>,expected:u64,commit:impl FnOnce()->T)->Option<T>{
+    let generation=changes.lock().unwrap_or_else(|e|e.into_inner());
+    if *generation==expected{Some(commit())}else{None}
 }
 
 #[derive(Serialize)]
@@ -167,6 +222,45 @@ pub async fn yandex_verify(state:State<'_,AppState>,source_id:String)->AppResult
 }
 #[cfg(test)]mod tests {
     use super::*;
+    #[tokio::test]async fn background_discovery_leaves_a_worker_for_playback(){
+        let total=Arc::new(tokio::sync::Semaphore::new(2));let background=Arc::new(tokio::sync::Semaphore::new(1));
+        let first=acquire_request_slots(total.clone(),background.clone(),true).await.unwrap();
+        let (entered,waiting)=tokio::sync::oneshot::channel();let (all,bg)=(total.clone(),background.clone());
+        let queued=tokio::spawn(async move{let _=entered.send(());acquire_request_slots(all,bg,true).await.unwrap()});
+        waiting.await.unwrap();
+        let playback=tokio::time::timeout(Duration::from_secs(1),acquire_request_slots(total.clone(),background.clone(),false)).await.unwrap().unwrap();
+        assert_eq!(total.available_permits(),0);assert!(!queued.is_finished());
+        drop(playback);drop(first);drop(queued.await.unwrap());assert_eq!(total.available_permits(),2);assert_eq!(background.available_permits(),1);
+    }
+    #[tokio::test]async fn cancelling_a_queued_background_request_releases_its_reservation(){
+        let total=Arc::new(tokio::sync::Semaphore::new(2));let background=Arc::new(tokio::sync::Semaphore::new(1));
+        let a=acquire_request_slots(total.clone(),background.clone(),false).await.unwrap();let b=acquire_request_slots(total.clone(),background.clone(),false).await.unwrap();
+        let (all,bg)=(total.clone(),background.clone());let pending=tokio::spawn(async move{acquire_request_slots(all,bg,true).await});
+        tokio::time::timeout(Duration::from_secs(1),async{while background.available_permits()!=0{tokio::task::yield_now().await;}}).await.unwrap();
+        pending.abort();let _=pending.await;
+        assert_eq!(background.available_permits(),1);drop(a);drop(b);assert_eq!(total.available_permits(),2);
+    }
+    #[test]fn a_cancelled_authorization_never_runs_its_late_commit(){
+        let changes=Mutex::new(1);*changes.lock().unwrap()=2;
+        let token=Mutex::new(None);
+        let result=with_auth_generation(&changes,1,||commit_session(&token,"test-token".into(),true,|_|panic!("a cancelled request reached storage")));
+        assert!(result.is_none());assert!(token.lock().unwrap().is_none());
+    }
+    #[test]fn logout_waits_for_an_inflight_commit_and_clears_its_persisted_session(){
+        let changes=Arc::new(Mutex::new(0));let token=Arc::new(Mutex::new(None));let vault=Arc::new(Mutex::new(None::<String>));
+        let (entered,waiting)=std::sync::mpsc::channel();let (release,continue_commit)=std::sync::mpsc::channel();
+        let (gate,t,v)=(changes.clone(),token.clone(),vault.clone());
+        let login=std::thread::spawn(move||with_auth_generation(&gate,0,||{
+            entered.send(()).unwrap();continue_commit.recv().unwrap();
+            commit_session(&t,"test-token".into(),true,|value|{*v.lock().unwrap()=Some(value.into());true})
+        }));
+        waiting.recv().unwrap();assert!(changes.try_lock().is_err(),"the generation guard must cover persistence too");
+        let (gate,t,v)=(changes.clone(),token.clone(),vault.clone());
+        let logout=std::thread::spawn(move||{let mut generation=gate.lock().unwrap();*generation+=1;*t.lock().unwrap()=None;*v.lock().unwrap()=None;});
+        release.send(()).unwrap();assert_eq!(login.join().unwrap(),Some(true));logout.join().unwrap();
+        assert!(token.lock().unwrap().is_none());assert!(vault.lock().unwrap().is_none());
+        assert!(with_auth_generation(&changes,0,||panic!("old login restored after logout")).is_none());
+    }
     #[test]fn temporary_login_never_accesses_the_os_vault(){
         let token=Mutex::new(None);assert!(!commit_session(&token,"test-token".into(),false,|_|panic!("vault called")));assert!(token.lock().unwrap().is_some());
     }
@@ -188,9 +282,8 @@ fn load_session(path:&std::path::Path)->Option<String>{
     #[cfg(not(windows))] {let _=path;None}
 }
 fn save_session(path:&std::path::Path,token:&str)->bool{
-    if entry().and_then(|e|Ok(e.set_password(token)?)).is_ok(){return clear_session(path);}
-    #[cfg(windows)] {crate::protected_login::save(path,token).is_ok()}
-    #[cfg(not(windows))] {let _=(path,token);false}
+    #[cfg(windows)] {if crate::protected_login::save(path,token).is_ok(){return true;}entry().and_then(|e|Ok(e.set_password(token)?)).is_ok()&&clear_session(path)}
+    #[cfg(not(windows))] {let _=path;entry().and_then(|e|Ok(e.set_password(token)?)).is_ok()}
 }
 fn clear_session(path:&std::path::Path)->bool{
     #[cfg(windows)] {crate::protected_login::clear(path).is_ok()}
@@ -201,6 +294,9 @@ fn clear_session(path:&std::path::Path)->bool{
 pub struct Offer {#[serde(default)]pub checked_at:i64,pub track_id:u64,pub codec:String,pub lossless:bool,pub bitrate_kbps:Option<u32>,pub provider:String}
 #[tauri::command]
 pub async fn yandex_quality_offers(state:State<'_,AppState>,ids:Vec<u64>)->AppResult<Vec<Offer>>{
+    quality_offers(&state,ids).await
+}
+pub async fn quality_offers(state:&AppState,ids:Vec<u64>)->AppResult<Vec<Offer>>{
     if ids.len()>8{return Err(AppError::NotFound);}if !state.yandex.connected(){return Ok(vec![]);}
     let mut out=Vec::new();let mut sources=Vec::new();
     for id in ids{
@@ -209,7 +305,6 @@ pub async fn yandex_quality_offers(state:State<'_,AppState>,ids:Vec<u64>)->AppRe
         if let Some(t)=state.db.catalog_track(id).await?{if t.source.provider==crate::catalog_core::Provider::Yandex{sources.push(t.source);}}
     }
     if !sources.is_empty(){
-        if state.yandex.slots.available_permits()<2{return Ok(out);}
         let ids:Vec<_>=sources.iter().map(|s|s.id.clone()).collect();let result=state.yandex.call("offers",json!({"ids":ids})).await?;
         for row in result["offers"].as_array().into_iter().flatten(){
             let Some(source)=row["id"].as_str().and_then(SourceRef::yandex).filter(|s|sources.contains(s))else{continue;};

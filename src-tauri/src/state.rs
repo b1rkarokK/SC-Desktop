@@ -56,6 +56,8 @@ impl AppState {
             std::fs::create_dir_all(d)?;
         }
 
+        crate::net::vpn::init_storage(app);
+        crate::secrets::init_storage(app);
         let config = ConfigStore::load(config_dir.join("config.json"));
         crate::lang::set_from_ui(&config.get().ui);
         let http = match HttpClient::new(&config.get()) {
@@ -75,7 +77,7 @@ impl AppState {
             None
         });
 
-        let yandex=crate::yandex_catalog::Yandex::new(app,config.get().ui["yandexRemember"].as_bool().unwrap_or(false));
+        let yandex=crate::yandex_catalog::Yandex::new(app,config.get().yandex_remember.unwrap_or(false));
         let wave = WaveState::default();
         wave.set_no_liked(config.get().wave_no_liked);
         tracing::info!(data = %data_dir.display(), has_credentials = creds.is_some(), "state initialised");

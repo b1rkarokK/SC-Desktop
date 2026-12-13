@@ -551,7 +551,7 @@ pub async fn vpn_set_url(state: State<'_, AppState>, url: String, client: Option
         return Ok(vpn_dto(&crate::net::vpn::Saved::default()));
     }
     // «Взять из Koala»: the servers Koala keeps on this computer
-    let url = if client.as_deref() == Some("koala") { "koala:".to_owned() } else { url };
+    let url = if client.as_deref() == Some("koala") { "koala:".to_owned() } else if url=="saved:"{let saved=crate::net::vpn::load();if saved.url.is_empty(){return Err(AppError::Config("Сначала вставьте ссылку на подписку или сервер".into()));}saved.url}else { url };
     let servers = crate::net::vpn::fetch(&state.http(), &url, client.as_deref().unwrap_or("auto")).await?;
     let s = crate::net::vpn::Saved { url: url.trim().to_owned(), servers, selected: None };
     crate::net::vpn::stop();

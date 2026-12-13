@@ -62,7 +62,7 @@ fun LoginScreen(app: App, onBack: () -> Unit, onQr: () -> Unit, onDone: () -> Un
                 val (client,account)=withContext(Dispatchers.IO) {
                     var verified:Pair<String,Pair<Long,String>>?=null
                     var failure:Exception?=null
-                    val clients=listOfNotNull(candidate.clientId,app.store.clientId.takeIf { it.isNotBlank() },FALLBACK_CLIENT_ID).distinct()
+                    val clients=listOfNotNull(candidate.clientId,app.store.clientId.takeIf { it.isNotBlank() },FALLBACK_CLIENT_ID).distinct().take(2)
                     for(cid in clients) {try {verified=cid to app.api.loginAccount(candidate.token,cid);break}catch(e:Exception){failure=e}}
                     if(verified==null) {
                         val cid=runCatching { ScApi.discoverClientId() }.getOrNull()
@@ -86,7 +86,7 @@ fun LoginScreen(app: App, onBack: () -> Unit, onQr: () -> Unit, onDone: () -> Un
         while (true) {
             delay(1000)
             if (finishing) continue
-            for(url in listOf("https://soundcloud.com/","https://secure.soundcloud.com/","https://api-v2.soundcloud.com/")) {
+            for(url in listOf("https://soundcloud.com/","https://m.soundcloud.com/","https://secure.soundcloud.com/","https://api-v2.soundcloud.com/")) {
                 LoginSession.cookie(CookieManager.getInstance().getCookie(url))?.let(::capture)
             }
             for(view in listOfNotNull(web)+popups.toList()) {
@@ -124,6 +124,7 @@ fun LoginScreen(app: App, onBack: () -> Unit, onQr: () -> Unit, onDone: () -> Un
                     w.settings.javaScriptEnabled = true
                     w.settings.domStorageEnabled = true
                     w.settings.setSupportMultipleWindows(true)
+                    w.settings.javaScriptCanOpenWindowsAutomatically=true
                     w.settings.userAgentString = USER_AGENT
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
@@ -140,7 +141,7 @@ fun LoginScreen(app: App, onBack: () -> Unit, onQr: () -> Unit, onDone: () -> Un
                     }
                     w.webChromeClient=object:WebChromeClient() {
                         override fun onCreateWindow(view:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:android.os.Message):Boolean {
-                            if(!isUserGesture || popups.size>=2) return false
+                            if(popups.size>=2) return false
                             val popup=WebView(c)
                             popup.settings.javaScriptEnabled=true;popup.settings.domStorageEnabled=true
                             popup.settings.userAgentString=USER_AGENT

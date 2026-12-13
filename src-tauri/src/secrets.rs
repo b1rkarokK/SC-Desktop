@@ -1,5 +1,4 @@
-//! Credentials live only in the OS keyring
-//! (Windows Credential Manager / macOS Keychain / Secret Service).
+//! Credentials use user-bound Windows encryption, or the OS keyring.
 
 use std::fmt;
 
@@ -14,6 +13,11 @@ pub fn profile() -> Option<String> {
     std::env::var("SCDESK_PROFILE").ok().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty())
 }
 const ACCOUNT: &str = "credentials";
+static VAULT:std::sync::OnceLock<std::path::PathBuf>=std::sync::OnceLock::new();
+pub fn init_storage(app:&tauri::AppHandle){
+    use sha2::{Digest,Sha256};
+    if let Ok(local)=crate::portable::local(app){let p=profile().unwrap_or_default();let _=VAULT.set(local.join("credentials").join(format!("soundcloud-{}.dpapi",hex::encode(Sha256::digest(p.as_bytes())))));}
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
@@ -47,6 +51,8 @@ fn entry() -> AppResult<keyring::Entry> {
 }
 
 pub fn load() -> AppResult<Option<Credentials>> {
+    #[cfg(windows)]
+    if let Some(path)=VAULT.get().filter(|p|p.exists()){return Ok(serde_json::from_str(&crate::protected_login::load(path)?)?);}
     match entry()?.get_password() {
         Ok(json) => Ok(Some(serde_json::from_str(&json)?)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -55,11 +61,18 @@ pub fn load() -> AppResult<Option<Credentials>> {
 }
 
 pub fn save(creds: &Credentials) -> AppResult<()> {
+    #[cfg(windows)]
+    if let Some(path)=VAULT.get(){crate::protected_login::save(path,&serde_json::to_string(creds)?)?;return Ok(());}
     entry()?.set_password(&serde_json::to_string(creds)?)?;
     Ok(())
 }
 
 pub fn clear() -> AppResult<()> {
+    #[cfg(windows)]
+    if let Some(path)=VAULT.get(){
+        // A tombstone prevents a stale legacy keyring entry restoring a logged-out account.
+        crate::protected_login::save(path,"null")?;let _=entry().and_then(|e|Ok(e.delete_credential()?));return Ok(());
+    }
     match entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.into()),

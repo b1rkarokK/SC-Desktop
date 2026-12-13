@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.sp
 
 /** «Настройки» as in the design: a list of sections, each opening its own page; «Внешний вид» has the theme cards, the accent, the density. */
 @Composable
-internal fun SettingsScreen(app: App, onEq: () -> Unit, onUnlinked: () -> Unit, onPage: (String) -> Unit, onSignOut: () -> Unit, onCheckUpdate: () -> Unit, updateMsg: String?, onBack: () -> Unit) {
+internal fun SettingsScreen(app: App, onEq: () -> Unit, onLinkPc: () -> Unit, onUnlinked: () -> Unit, onPage: (String) -> Unit, onSignOut: () -> Unit, onCheckUpdate: () -> Unit, updateMsg: String?, onBack: () -> Unit) {
     var sub by remember { mutableStateOf<String?>(null) }
     androidx.activity.compose.BackHandler(enabled = sub != null) { sub = null }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -54,6 +54,7 @@ internal fun SettingsScreen(app: App, onEq: () -> Unit, onUnlinked: () -> Unit, 
         null -> Page(onBack, "Настройки") {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
                 Row1("user", "Аккаунт", if (app.store.signedIn) app.store.userName.ifEmpty { "SoundCloud" } else "Вы не вошли") { sub = "account" }
+                Row1("wifi", "Подключить к компьютеру", "Сканировать новый QR-код, в том числе после отключения") { onLinkPc() }
                 Row1("palette", "Внешний вид", "Тема, акцент, плотность") { sub = "look" }
                 Row1("sound", "Звук", "Эквалайзер, тише ночью") { sub = "sound" }
                 Row1("wifi", "Сеть", Tunnel.selected.takeIf { it >= 0 && it < servers.size }?.let { "Через сервер: " + servers[it].name } ?: "Прямое подключение") { sub = "net" }

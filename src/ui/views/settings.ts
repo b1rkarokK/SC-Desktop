@@ -15,7 +15,7 @@ import { mb } from './profile';
 import { currentLang, setLang, T, type Lang } from '../i18n';
 import qrcode from 'qrcode-generator';
 import { WaveSettingsPanel } from './wave_settings';
-import {newFeatureGroup} from '../new_feature';
+import {newFeature,newFeatureGroup} from '../new_feature';
 import { SoundSettingsPanel,LyricsRecognitionPanel } from './sound_settings';
 import { YandexPanel } from './yandex_settings';
 import { ReleaseHistoryPanel } from './release_history';
@@ -66,6 +66,8 @@ export class SettingsView implements View {
   private phoneBox = h('div');
   /** the QR code is on screen (the computer waits for a phone) */
   private pairing: string | null = null;
+  private pairingTimer:number|undefined;
+  private pairingExpired=false;
   /** the «Скачать для телефона» block is open */
   private showApk = false;
   private lyricsBox = h('div');
@@ -144,6 +146,7 @@ export class SettingsView implements View {
     void listen('devices:changed', () => void this.renderPhone());
     void listen('devices:pair-finished', () => {
       this.pairing = null;
+      window.clearTimeout(this.pairingTimer);this.pairingExpired=false;
       void this.renderPhone();
     });
     void listen<{ name: string }>('devices:vpn-request', async (ev) => {
@@ -427,17 +430,24 @@ export class SettingsView implements View {
       const cancel = btn(T('Отмена'), null);
       cancel.addEventListener('click', () => {
         this.pairing = null;
+        window.clearTimeout(this.pairingTimer);this.pairingExpired=false;
         void api.devicesPairCancel().catch(() => {});
         void this.renderPhone();
       });
       rows.push(code, h('p', { class: 'muted small', text: signed ? T('Откройте SC Desk на телефоне и наведите камеру на этот код. Он действует 5 минут.') : T('Откройте SC Desk на телефоне, где уже есть вход в SoundCloud, и наведите камеру на этот код. Аккаунт перейдёт на компьютер, когда вы подтвердите здесь. Код действует 5 минут.') }), h('div', { class: 'row-actions' }, cancel));
     } else {
+      if(this.pairingExpired)rows.push(h('p',{class:'muted small',text:T('Срок QR-кода истёк. Создайте новый код для подключения телефона.')}));
       const add = btn(signed ? T('Подключить телефон') : T('Войти по QR с телефона'), I.login, true);
       add.addEventListener('click', async () => {
+        add.disabled=true;
         try {
           this.pairing = await api.devicesPairStart();
+          this.pairingExpired=false;window.clearTimeout(this.pairingTimer);
+          const current=this.pairing;
+          this.pairingTimer=window.setTimeout(()=>{if(this.pairing===current){this.pairing=null;this.pairingExpired=true;void this.renderPhone();}},300_000);
           void this.renderPhone();
         } catch (e) {
+          add.disabled=false;
           toast(errorMessage(e), 'error');
         }
       });
@@ -725,6 +735,7 @@ export class SettingsView implements View {
 
   /** «Свой сервер»: a VPN subscription pasted here, a server picked from the list, no VPN app needed. */
   private async renderVpn(): Promise<void> {
+    this.vpnBox.classList.add('vpn-settings');
     const v = await api.vpnGet().catch(() => null);
     if (!v) return;
     const url = h('input', { class: 'input', type: 'password', placeholder: T('Ссылка на подписку или сервер (vless://, https://…)'), spellcheck: 'false' }) as HTMLInputElement;
@@ -759,7 +770,7 @@ export class SettingsView implements View {
     load.addEventListener('click', async () => {
       status.textContent = T('Загружаю…');
       try {
-        fill(await api.vpnSetUrl(url.value, as.value));
+        fill(await api.vpnSetUrl(url.value.trim()||'saved:', as.value));
         url.value = '';
       } catch (e) {
         status.textContent = errorMessage(e);
@@ -774,7 +785,7 @@ export class SettingsView implements View {
       }
     });
     // a service that gives the servers only to registered apps: take the copy Koala keeps on this computer
-    const koala = btn(T('Взять из VPN-программы'), null);
+    const koala = btn(T('Из Koala / Clash'), null);
     koala.addEventListener('click', async () => {
       status.textContent = T('Загружаю…');
       try {
@@ -783,9 +794,16 @@ export class SettingsView implements View {
         status.textContent = errorMessage(e);
       }
     });
+    const happ=btn(T('Из Happ (буфер обмена)'),null);
+    newFeature(happ,'happ-import-v1');
+    happ.title=T('В Happ нажмите правой кнопкой на TCP/Reality-сервер → «Копировать JSON», затем нажмите эту кнопку. Сервер сохранится в SC Desk; Happ после этого можно закрыть.');
+    happ.addEventListener('click',async()=>{happ.disabled=true;status.textContent=T('Импортируем скопированный сервер…');
+      try{const link=await navigator.clipboard.readText();if(!link.trim())throw new Error(T('В буфере обмена нет ссылки. Скопируйте сервер в Happ.'));fill(await api.vpnSetUrl(link,'happ'));}
+      catch(e){status.textContent=errorMessage(e);}finally{happ.disabled=false;}
+    });
     this.vpnBox.replaceChildren(
       row(T('Свой сервер (без VPN-программы)'), sel, T('Вставьте подписку из Happ, v2rayN и т.п. и выберите сервер: через него пойдёт только SoundCloud, а VPN-программу можно закрыть. Работает при «Прямом подключении». Ссылка хранится в защищённом хранилище Windows.')),
-      h('div', { class: 'row-actions proxy-row' }, url, as, load, koala),
+      h('div', { class: 'row-actions proxy-row' }, url, as, load, koala,happ),
       status,
     );
   }

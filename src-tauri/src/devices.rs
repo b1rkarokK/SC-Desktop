@@ -905,10 +905,11 @@ impl Devices {
         let chan = format!("pr-{}", crypto::new_channel_id());
         let key = crypto::random_key();
         let base = crate::config::sync_base(&self.app.state::<AppState>().config.get().sync_url);
-        let (client, mut rx) = hub::connect(base, chan.clone(), 0);
+        let (client, mut rx,lan) = hub::connect_pairing(base, chan.clone(), key);
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).pairing = Some(Pairing { key, chan: chan.clone(), client, asking: None, take, offer: None });
         let this = self.clone();
-        let url = pair_url(&chan, &key, take);
+        let mut url = pair_url(&chan, &key, take);
+        if !lan.is_empty(){url.push_str("&a=");url.push_str(&lan.iter().map(ToString::to_string).collect::<Vec<_>>().join(","));}
         let watched = chan.clone();
         tauri::async_runtime::spawn(async move {
             // five minutes, then the code is dead
@@ -918,9 +919,20 @@ impl Devices {
                     Ok(Some(e)) => e,
                     _ => break,
                 };
+                match &ev {HubEvent::Connected{..}=>tracing::info!("phone pairing: relay connected"),HubEvent::Disconnected=>tracing::warn!("phone pairing: relay disconnected"),_=>{}}
                 if let HubEvent::Msg { blob, .. } = ev {
                     let Some(plain) = crypto::open(&key, &watched, &blob) else { continue };
                     let Ok(v) = serde_json::from_slice::<Value>(&plain) else { continue };
+                    if v["t"]=="paired" {
+                        let accepted={let g=this.inner.lock().unwrap_or_else(|e|e.into_inner());g.pairing.as_ref().is_some_and(|p|p.chan==watched&&(p.asking.as_ref().is_some_and(|(dev,_)|v["dev"].as_str()==Some(dev))||p.offer.as_ref().is_some_and(|(dev,_,_)|v["dev"].as_str()==Some(dev))))};
+                        if accepted{tracing::info!("phone pairing: receipt acknowledged");this.pair_stop_if(&watched);break;}
+                    }
+                    if matches!(v["t"].as_str(),Some("hello"|"account")) {
+                        tracing::debug!("phone pairing: authenticated request received");
+                        if let Some(p)=this.inner.lock().unwrap_or_else(|e|e.into_inner()).pairing.as_ref().filter(|p|p.chan==watched){
+                            let pending=json!({"t":"pending","phone":v["dev"]});p.client.send(crypto::seal(&key,&watched,pending.to_string().as_bytes()),false,None);
+                        }
+                    }
                     // a phone gives its account to this computer: the user here has to agree
                     if v["t"] == "account" && this.inner.lock().unwrap_or_else(|e| e.into_inner()).pairing.as_ref().is_some_and(|p| p.take) {
                         let dev = v["dev"].as_str().unwrap_or("").to_owned();
@@ -1004,19 +1016,24 @@ impl Devices {
             "pc": { "dev": link.dev, "name": link.name },
             "phone": phone_dev,
         });
-        if let Some(p) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).pairing.as_ref() {
-            p.client.send(crypto::seal(&key, &chan, msg.to_string().as_bytes()), false, None);
-        }
+        self.deliver_pair_reply(key,chan.clone(),msg);
         tracing::info!(phone = %phone_name, "devices: a phone was linked");
         self.connect_link();
-        // the code has done its work: closed a little later, when the message has gone out
-        let this = self.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(4)).await;
-            this.pair_stop_if(&chan);
-        });
         self.changed();
         Ok(())
+    }
+
+    fn deliver_pair_reply(self:&Arc<Self>,key:Key,chan:String,msg:Value){
+        let this=self.clone();let blob=crypto::seal(&key,&chan,msg.to_string().as_bytes());
+        tauri::async_runtime::spawn(async move {
+            // A successful WebSocket send only queues bytes. Retry until the phone
+            // confirms storage, without retaining credentials on the relay.
+            for _ in 0..30{
+                {let g=this.inner.lock().unwrap_or_else(|e|e.into_inner());let Some(p)=g.pairing.as_ref().filter(|p|p.chan==chan)else{return;};p.client.send(blob.clone(),false,None);}
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            this.pair_stop_if(&chan);
+        });
     }
 
     /// The link: made at the first phone, the same for the next ones.
@@ -1068,15 +1085,8 @@ impl Devices {
         let link = self.ensure_link();
         state.db.kv_put(LINK_KEY, &link).await?;
         let back = json!({ "t": "link", "link": { "chan": link.chan, "key": link.key }, "pc": { "dev": link.dev, "name": link.name }, "phone": phone_dev });
-        if let Some(p) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).pairing.as_ref() {
-            p.client.send(crypto::seal(&key, &chan, back.to_string().as_bytes()), false, None);
-        }
+        self.deliver_pair_reply(key,chan.clone(),back);
         self.connect_link();
-        let this = self.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(4)).await;
-            this.pair_stop_if(&chan);
-        });
         self.changed();
         Ok(())
     }

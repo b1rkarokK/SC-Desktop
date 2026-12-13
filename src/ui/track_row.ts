@@ -9,7 +9,7 @@ import { store } from './store';
 import type { RowRenderer } from './virtual_list';
 import { T } from './i18n';
 import { showQuality } from './audio_quality';
-import {providerLabels} from './search_groups';
+import {providerLabels,requestSourceGroup,sourceAlternatives} from './search_groups';
 import {requestQualityOffer} from './quality_offers';
 
 export type Density = 'compact' | 'normal' | 'large';
@@ -81,7 +81,7 @@ export function trackRowRenderer(): RowRenderer<Track> {
       return row;
     },
     update(el, track, index) {
-      if(track){const known=store.trackDetails.get(track.id);if(known)track={...track,...known,alternatives:track.alternatives};}
+      if(track){const known=store.trackDetails.get(track.id);if(known)track={...track,...known,alternatives:track.alternatives};requestSourceGroup(track);track={...track,alternatives:sourceAlternatives(track)};}
       const row = el as RowEl;
       row.__track = track;
       const idx = row.querySelector('.row-num') as HTMLElement;
@@ -95,13 +95,15 @@ export function trackRowRenderer(): RowRenderer<Track> {
       showQuality(badge,track);
       if(track)requestQualityOffer(track);
       const offer=track&&[track,...(track.alternatives??[])].map(t=>t.quality?.lossless?{codec:t.quality.codec,lossless:true}:store.qualityOffers.get(t.id)).find(o=>o?.lossless);
-      if(badge.hidden&&offer){badge.hidden=false;badge.textContent=offer.codec;badge.dataset.evidence='offered';badge.title=T('YX предлагает этот формат. Файл проверяется при подготовке воспроизведения.');}else{delete badge.dataset.evidence;}
+      delete badge.dataset.evidence;
+      if(offer&&!track?.quality?.lossless){badge.hidden=false;badge.textContent=offer.codec;badge.dataset.evidence='offered';badge.title=T('YX предлагает этот формат. Файл проверяется при подготовке воспроизведения.');}
       const available=track&&store.qualityAvailable.get(track.id);
       if(available&&(!track?.quality||(available.quality.lossless&&!track.quality.lossless)||(available.quality.lossless===track.quality.lossless&&((available.quality.lossless?(available.quality.bit_depth??0):(available.quality.bitrate_kbps??0))>(track.quality.lossless?(track.quality.bit_depth??0):(track.quality.bitrate_kbps??0)))))){
         badge.hidden=false;badge.textContent=available.quality.lossless?'FLAC ↑':'HQ ↑';
         badge.title=T('Подтверждена более качественная версия')+' · '+(available.provider==='yandex'?'YX':available.provider)+' · '+available.quality.codec;
+        delete badge.dataset.evidence;
       }
-      const provider=row.querySelector('.row-provider') as HTMLElement;provider.textContent=track?(track.alternatives?.length?providerLabels(track).join(' · '):track.origin?.reference.provider==='yandex'?'YX':track.origin?.reference.provider==='audius'?'Audius':track.origin?.reference.provider==='archive'?'Archive':''):'';provider.title=track?.alternatives?.length?T('Источники этой записи. Совпадение аудио проверяется перед переключением качества.'):'';
+      const provider=row.querySelector('.row-provider') as HTMLElement;provider.textContent=track?providerLabels(track).join(' · '):'';provider.title=track?.alternatives?.length?T('Источники этой записи. Совпадение аудио проверяется перед переключением качества.'):'';
 
       idx.textContent = String(index + 1);
       if (!track) {

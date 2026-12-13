@@ -1353,6 +1353,17 @@ select {
   min-width: 0;
 }
 
+.vpn-settings { min-width: 0; }
+.quality-badge[data-evidence="offered"] { border-style: dashed; }
+.library-quality-progress { padding: 6px 18px; flex: none; }
+.vpn-settings > .set-row { flex-wrap: wrap; align-items: flex-start; }
+.vpn-settings .set-label { flex: 1 1 280px; overflow-wrap: anywhere; }
+.vpn-settings > .set-row > select { flex: 0 1 260px; width: 260px; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.vpn-settings .proxy-row { flex-wrap: wrap; min-width: 0; }
+.vpn-settings .proxy-row .input { min-width: 0; max-width: 100%; }
+.vpn-settings .proxy-row input { flex: 1 1 220px; }
+.vpn-settings .proxy-row select { flex: 0 1 180px; }
+
 .toggle {
   position: relative;
   width: 32px;

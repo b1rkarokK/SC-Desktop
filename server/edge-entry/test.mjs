@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import entry from './public/_worker.js';
+const request=new Request('https://sc-desk-entry.pages.dev/ch/pr-0123456789abcdef?since=17',{headers:{Upgrade:'websocket'}});
+const upgraded={status:101,webSocket:{}};
+assert.equal(await entry.fetch(request,{RELAY:{fetch:async r=>{assert.equal(r,request);assert.equal(r.headers.get('Upgrade'),'websocket');return upgraded;}}}),upgraded);
+let invoked=false;
+assert.equal((await entry.fetch(new Request('https://sc-desk-entry.pages.dev/arbitrary-proxy'),{RELAY:{fetch:()=>{invoked=true;}}})).status,404);
+assert.equal(invoked,false);
+assert.equal((await entry.fetch(new Request('https://sc-desk-entry.pages.dev/health'),{})).status,503);
+assert.equal((await entry.fetch(new Request('https://sc-desk-entry.pages.dev/health'),{RELAY:{fetch:async()=>new Response('sc-desk-sync ok')}})).status,200);
+console.log('Alternate relay entry: 5 checks passed');

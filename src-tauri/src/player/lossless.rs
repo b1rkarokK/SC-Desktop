@@ -16,10 +16,13 @@ impl FloatDecoder {
         let mut hint=Hint::new();hint.with_extension(if bytes.starts_with(b"fLaC"){"flac"}else{"mp4"});
         let mss=MediaSourceStream::new(Box::new(Bytes(Cursor::new(super::Shared(bytes)))),Default::default());
         let format=symphonia::default::get_probe().format(&hint,mss,&FormatOptions{enable_gapless:true,..Default::default()},&MetadataOptions::default()).map_err(|e|e.to_string())?.format;
-        let track=format.tracks().iter().find(|t|t.codec_params.sample_rate.is_some()&&t.codec_params.channels.is_some()).ok_or("No audio track")?;
+        // AAC can supply its channel layout only after AudioSpecificConfig is decoded.
+        // Missing container metadata does not mean that the audio track is absent.
+        let (track,decoder)=format.tracks().iter().find_map(|t|{
+            symphonia::default::get_codecs().make(&t.codec_params,&DecoderOptions::default()).ok().map(|d|(t,d))
+        }).ok_or_else(||format!("No supported audio track (codecs: {:?})",format.tracks().iter().map(|t|t.codec_params.codec).collect::<Vec<_>>()))?;
         let id=track.id;let p=&track.codec_params;let rate=p.sample_rate.unwrap_or(44100);let channels=p.channels.map_or(2,|c|c.count()) as u16;
         let base=p.time_base;let duration=p.n_frames.zip(base).map(|(n,b)|{let t=b.calc_time(n);Duration::from_secs(t.seconds)+Duration::from_secs_f64(t.frac)});
-        let decoder=symphonia::default::get_codecs().make(p,&DecoderOptions::default()).map_err(|e|e.to_string())?;
         let mut source=Self{format,decoder,id,rate,channels,base,duration,buffer:vec![],at:0,skip:0,done:false};
         if !source.fill(){return Err("Audio has no decodable samples".into());}Ok(source)
     }
@@ -53,6 +56,15 @@ impl Source for FloatDecoder{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn aac_in_mp4_decodes_even_when_the_container_omits_channels(){
+        let bytes=Arc::new(include_bytes!("../../tests/fixtures/aac.mp4").to_vec());
+        let mss=MediaSourceStream::new(Box::new(Bytes(Cursor::new(super::super::Shared(bytes.clone())))),Default::default());
+        let format=symphonia::default::get_probe().format(&Hint::new(),mss,&FormatOptions::default(),&MetadataOptions::default()).unwrap().format;
+        let params=&format.default_track().unwrap().codec_params;
+        assert!(params.channels.is_none(),"fixture must reproduce absent container channels");
+        assert!(symphonia::default::get_codecs().make(&params,&DecoderOptions::default()).is_ok());
+        let source=FloatDecoder::new(bytes).unwrap();assert_eq!(source.sample_rate(),44100);assert_eq!(source.channels(),2);assert!(source.count()>4000);
+    }
     #[test]fn lossless_samples_below_16_bit_precision_survive_and_seeking_keeps_the_position(){
         let bytes=Arc::new(include_bytes!("../../tests/fixtures/flac24.mp4").to_vec());
         let samples:Vec<_>=FloatDecoder::new(bytes.clone()).unwrap().collect();

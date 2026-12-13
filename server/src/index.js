@@ -21,6 +21,7 @@ export class Hub extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS log (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, blob TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, seq INTEGER NOT NULL)');
   }
 
   head() {
@@ -50,14 +51,22 @@ export class Hub extends DurableObject {
     if (m.t === 'ping') return ws.send('{"t":"pong"}');
     if (m.t !== 'send' || typeof m.blob !== 'string') return;
     const ts = Date.now();
+    const id=typeof m.id==='string'?m.id.slice(0,40):undefined;
+    const dedupe=id&&(m.dedupe===true||/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));
+    if(dedupe){
+      this.sql.exec('DELETE FROM receipts WHERE ts < ?',ts-120000);
+      const old=this.sql.exec('SELECT seq FROM receipts WHERE id = ?',id).toArray()[0];
+      if(old){ws.send(JSON.stringify({t:'msg',seq:old.seq,ts,blob:m.blob,keep:!!m.keep,id}));return;}
+    }
     let seq = 0;
     if (m.keep) {
       seq = this.sql.exec('INSERT INTO log (ts, blob) VALUES (?, ?) RETURNING seq', ts, m.blob).one().seq;
       if (seq > KEEP_LOG) this.sql.exec('DELETE FROM log WHERE seq <= ?', seq - KEEP_LOG);
-      await this.ctx.storage.setAlarm(Date.now() + IDLE_MS);
     }
+    if(dedupe){this.sql.exec('INSERT INTO receipts (id, ts, seq) VALUES (?, ?, ?)',id,ts,seq);this.sql.exec('DELETE FROM receipts WHERE id IN (SELECT id FROM receipts ORDER BY ts DESC LIMIT -1 OFFSET 1024)');}
+    if(m.keep)await this.ctx.storage.setAlarm(Date.now() + IDLE_MS);
     // everybody gets it, the sender too (that is its acknowledgement); `id` lets it recognise its own
-    const out = JSON.stringify({ t: 'msg', seq, ts, blob: m.blob, keep: !!m.keep, id: typeof m.id === 'string' ? m.id.slice(0, 40) : undefined });
+    const out = JSON.stringify({ t: 'msg', seq, ts, blob: m.blob, keep: !!m.keep, id });
     for (const s of this.ctx.getWebSockets()) {
       try {
         s.send(out);

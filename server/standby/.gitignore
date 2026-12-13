@@ -1,0 +1,4 @@
+node_modules/
+.railway/
+.env*
+*.log

@@ -3,6 +3,17 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.8] - 2026-12-14
+
+- Added an Internet relay outside Cloudflare, reconnect deadlines and automatic endpoint switching; LAN is a fallback
+- Android: QR reconnect is always available in More and Settings; a new pairing replaces the previous connection
+- Added pairing delivery acknowledgements, connection progress and expired QR handling
+- Windows: fixed Yandex Music session persistence when credential storage fails or preferences are saved concurrently
+- Fixed FLAC playback startup, stream recovery and prepared-quality switching
+- Background liked-track quality checks retain progress; source badges and HQ states are corrected
+- Fixed network settings layout and pasted subscription parsing
+- VPN-free Internet pairing was tested on a phone over home Internet; cellular testing is pending. The standby host currently uses a trial plan and permanent availability is not guaranteed
+
 ## [1.5.7] - 2026-12-12
 
 - Desktop: connect your Yandex Music account to find YX tracks in search and include them in Wave

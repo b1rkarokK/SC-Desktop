@@ -32,6 +32,14 @@ const ZIP_SHA256: &str = "d8b86ef58936dba9230ec6a57ffa4243933f3c14ef4809828b6c55
 /// sing-box's local port while it runs (0: not running)
 static PORT: AtomicU16 = AtomicU16::new(0);
 static CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+static VAULT:std::sync::OnceLock<PathBuf>=std::sync::OnceLock::new();
+pub fn init_storage(app:&tauri::AppHandle) {
+    use sha2::{Digest,Sha256};
+    if let Ok(local)=crate::portable::local(app){
+        let profile=crate::secrets::profile().unwrap_or_default();
+        let _=VAULT.set(local.join("credentials").join(format!("vpn-{}.dpapi",hex::encode(Sha256::digest(profile.as_bytes())))));
+    }
+}
 
 pub fn port() -> u16 {
     PORT.load(Ordering::Relaxed)
@@ -92,11 +100,19 @@ fn read_saved() -> Option<String> {
 }
 
 pub fn load() -> Saved {
+    #[cfg(windows)]
+    if let Some(saved)=VAULT.get().and_then(|p|crate::protected_login::load(p).ok()).and_then(|s|serde_json::from_str(&s).ok()){return saved;}
     read_saved().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 pub fn save(s: &Saved) -> AppResult<()> {
     let json = serde_json::to_string(s)?;
+    // One encrypted file avoids filling Credential Manager with subscription chunks.
+    #[cfg(windows)]
+    if let Some(path)=VAULT.get(){
+        crate::protected_login::save(path,&json)?;
+        return Ok(());
+    }
     let key_err = |e: keyring::Error| AppError::Keyring(e.to_string());
     let old = entry().ok().and_then(|e| e.get_password().ok()).map(|m| chunk_count(&m)).unwrap_or(0);
     if json.chars().count() <= INLINE_MAX {
@@ -174,13 +190,19 @@ fn collect_yaml(dir: &std::path::Path, depth: u32, out: &mut Vec<std::path::Path
 }
 
 pub async fn fetch(http: &HttpClient, url: &str, client: &str) -> AppResult<Vec<Server>> {
-    let url = url.trim();
+    let normalized=normalize_input(url);
+    let url = normalized.as_str();
     if url == "koala:" {
         return koala_servers();
     }
+    if url.starts_with("happ://crypt"){return Err(AppError::Other("Это зашифрованная ссылка Happ. В Happ выберите сервер → Поделиться → обычная ссылка vless:// или trojan://, либо запросите у сервиса обычную подписку.".into()));}
     if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if serde_json::from_str::<Value>(url).ok().is_some_and(|v|v.get("outbounds").is_some()||v.is_array()) && servers_of(url).is_none(){
+            return Err(AppError::Config("В JSON нет поддерживаемого сервера. В Happ выберите TCP/Reality → «Копировать JSON». XHTTP и цепочки с локальным помощником пока не поддерживаются.".into()));
+        }
         return servers_of(url).ok_or_else(|| AppError::Other("в ссылке не нашлось сервера".into()));
     }
+    if Url::parse(url).ok().and_then(|u|u.host_str().map(str::to_owned)).is_none(){return Err(AppError::Config("Не удалось прочитать адрес подписки".into()));}
     // Many panels give the real servers only to the clients they allow and a stub ("Установите Incy или
     // Обновите Happ") to anybody else: SC Desk asks as Happ first (with the device headers Happ sends), then
     // as v2rayN (panels answer it with plain links; to Clash they send YAML, which is not read here).
@@ -191,10 +213,12 @@ pub async fn fetch(http: &HttpClient, url: &str, client: &str) -> AppResult<Vec<
         None => CLIENTS.iter().map(|(_, ua)| *ua).collect(),
     };
     let mut encrypted = false;
+    let mut received=false;
+    let mut last_error=None;
     for ua in tries {
         // the device headers too: panels that count devices want them (Happ and others send them)
         let headers = device.to_vec();
-        let Ok(body) = http.get_text_ua(url, ua, &headers).await else { continue };
+        let body=match http.get_text_ua(url, ua, &headers).await{Ok(body)=>{received=true;body},Err(e@AppError::Config(_))=>return Err(e),Err(e)=>{last_error=Some(e);continue;}};
         if body.trim_start().starts_with("happ://crypt") {
             encrypted = true;
             continue;
@@ -203,15 +227,25 @@ pub async fn fetch(http: &HttpClient, url: &str, client: &str) -> AppResult<Vec<
             return Ok(s);
         }
     }
+    if !received{ return Err(last_error.unwrap_or_else(||AppError::Network("Сервис подписки не ответил".into()))); }
     Err(AppError::Other(if encrypted {
         "подписка зашифрована для Happ (happ://crypt…): её может открыть только сам Happ. Попросите у сервиса обычную ссылку на подписку или вставьте ссылку на один сервер (vless://…) из Happ: долгое нажатие на сервер → «Поделиться» / «Копировать»".into()
     } else {
-        "сервис отдаёт сервера только своим программам (пришла заглушка). Если у вас стоит Koala или другой Clash, нажмите «Взять из VPN-программы»; или вставьте ссылку на один сервер (vless://…) из Happ: долгое нажатие на сервер → «Копировать»".into()
+        "Сервис вернул заглушку вместо серверов. SC Desk отправил собственный HWID; причина отказа в ответе не указана. Проверьте поддержку клиента у поставщика либо используйте «Из Koala / Clash» или импорт JSON из Happ.".into()
     }))
+}
+
+fn normalize_input(raw:&str)->String{
+    let raw=raw.trim();
+    let raw=if raw.starts_with('[')&&raw.ends_with(')'){raw.split_once("](").map_or(raw,|(_,link)|&link[..link.len()-1])}else{raw};
+    raw.trim_matches(|c:char|c.is_whitespace()||matches!(c,'`'|'<'|'>')).replace("https\\://","https://").replace("http\\://","http://").replace(['\u{200b}','\u{feff}'],"")
 }
 
 /// The servers of a subscription body: links, base64 of them, or a Clash / mihomo YAML profile.
 fn servers_of(body: &str) -> Option<Vec<Server>> {
+    if let Some(links) = super::xray_import::links(body) {
+        return Some(links.into_iter().map(|(name, link)| Server { ok: outbound(&link).is_some(), name, link }).collect());
+    }
     if let Some(s) = clash_servers(body) {
         return Some(s);
     }
@@ -219,7 +253,7 @@ fn servers_of(body: &str) -> Option<Vec<Server>> {
     let servers: Vec<Server> = text
         .lines()
         .map(str::trim)
-        .filter(|l| l.contains("://"))
+        .filter(|l| Url::parse(l).ok().is_some_and(|u|matches!(u.scheme(),"vless"|"vmess"|"trojan"|"ss"|"hysteria2"|"hy2")))
         .map(|l| Server { name: name_of(l), link: l.to_owned(), ok: outbound(l).is_some() })
         .collect();
     (!servers.is_empty()).then_some(servers)
@@ -490,7 +524,7 @@ async fn start_outbound(http: &HttpClient, dir: &Path, out: Value) -> AppResult<
         "dns": { "servers": [{ "type": "https", "server": "1.1.1.1", "tag": "local" }] },
         "route": { "default_domain_resolver": "local" },
         "inbounds": [{ "type": "socks", "listen": "127.0.0.1", "listen_port": port }],
-        "outbounds": [out],
+        "outbounds": out.get("_scdesk_outbounds").cloned().unwrap_or_else(||json!([out])),
     });
     let cfg = dir.join("sing-box.json");
     tokio::fs::write(&cfg, serde_json::to_vec(&config)?).await?;
@@ -574,6 +608,14 @@ mod tests {
         assert_eq!(super::outbound(&s[1].link).unwrap()["transport"]["headers"]["Host"], "w.example");
         assert_eq!(super::outbound(&s[3].link).unwrap()["type"], "hysteria2");
     }
+    #[test]
+    fn subscription_input_accepts_chat_formatting_but_not_html_as_servers(){
+        assert_eq!(super::normalize_input(" [link](https://sub.example.test/test) "),"https://sub.example.test/test");
+        assert_eq!(super::normalize_input("https\\://sub.example.test/test\u{200b}"),"https://sub.example.test/test");
+        assert!(super::servers_of("<a href=\"https://example.test/\">Login</a>").is_none());
+        assert!(super::servers_of("https://example.test/").is_none());
+        assert_eq!(super::servers_of("vless://test@server.example:443#test").unwrap().len(),1);
+    }
 
     #[test]
     fn a_stub_is_told_from_servers() {
@@ -603,6 +645,28 @@ mod tests {
 
 #[cfg(test)]
 mod koala_live {
+    /// Opt-in integration check of a user-authorized DPAPI-protected export.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn happ_export_live() {
+        let fixture=std::path::PathBuf::from(std::env::var_os("SCDESK_HAPP_EXPORT").expect("protected export path"));
+        let dir=std::path::PathBuf::from(std::env::var_os("SCDESK_HAPP_ENGINE_DIR").expect("isolated engine directory"));
+        let body=crate::protected_login::load(&fixture).expect("decrypt authorized export");
+        let servers=super::servers_of(&body).expect("parse exported servers");
+        let server=servers.iter().find(|s|s.link.contains("_scdesk_outbounds")).expect("remote detour preserved");
+        let mut cfg=crate::config::AppConfig::default();
+        cfg.ui=serde_json::json!({"scBypass":"off"});
+        let http=crate::net::HttpClient::new(&cfg).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self){super::stop();let _=std::fs::remove_file(self.0.join("sing-box.json"));} }
+        let _cleanup=Cleanup(dir.clone());
+        super::start(&http,&dir,&server.link).await.expect("own engine starts");
+        let response=tokio::time::timeout(std::time::Duration::from_secs(25),http.get("https://soundcloud.com/",crate::net::Profile::Document,None)).await.expect("request deadline").expect("SoundCloud through imported chain");
+        assert!(response.status().is_success(),"SoundCloud returned {}",response.status());
+        println!("Happ import: {} variants, own engine, SoundCloud {}",servers.len(),response.status());
+    }
+
     /// `cargo test koala_profile_live -- --ignored --nocapture`: reads this computer's Koala profile.
     #[test]
     #[ignore]

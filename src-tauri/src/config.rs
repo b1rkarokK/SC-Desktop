@@ -128,6 +128,8 @@ pub struct AppConfig {
     pub stats_day: String,
     /// autostart was set up once (enabled by default on the first launch)
     pub autostart_initialized: bool,
+    /// Backend-owned login preference. None migrates the legacy UI flag once.
+    pub yandex_remember: Option<bool>,
     /// Frontend-owned preferences (theme, panels, fullscreen view…), stored verbatim.
     pub ui: serde_json::Value,
 }
@@ -159,6 +161,7 @@ impl Default for AppConfig {
             install_id: String::new(),
             stats_day: String::new(),
             autostart_initialized: false,
+            yandex_remember: None,
             ui:serde_json::Value::Object(Default::default()),
         }
     }
@@ -190,6 +193,7 @@ impl ConfigStore {
             Err(_) => AppConfig::default(),
         };
         let mut cfg = cfg;
+        if cfg.yandex_remember.is_none(){cfg.yandex_remember=Some(cfg.ui["yandexRemember"].as_bool().unwrap_or(false));}
         if !cfg.discord.join_default_set {
             // the join page exists now: the button is on for everybody once (it can be turned off in Settings)
             cfg.discord.room_join = true;
@@ -203,12 +207,12 @@ impl ConfigStore {
     }
 
     pub fn update(&self, f: impl FnOnce(&mut AppConfig)) -> AppResult<AppConfig> {
-        let snapshot = {
-            let mut cfg = self.inner.write().unwrap_or_else(|p| p.into_inner());
-            f(&mut cfg);
-            cfg.clone()
-        };
+        // Keep disk writes ordered with state updates. Concurrent preferences and
+        // login saves must not overwrite each other's snapshot or temporary file.
+        let mut cfg=self.inner.write().unwrap_or_else(|p|p.into_inner());
+        let mut snapshot=cfg.clone();f(&mut snapshot);
         write_atomic(&self.path, &serde_json::to_vec_pretty(&snapshot)?)?;
+        *cfg=snapshot.clone();
         Ok(snapshot)
     }
 }
@@ -227,7 +231,7 @@ fn yes() -> bool {
 }
 
 /// The relay that ships with the app.
-pub const DEFAULT_SYNC_URL: &str = "https://sc-desk-sync.sc-desk-sync.workers.dev";
+pub const DEFAULT_SYNC_URL: &str = "https://sc-desk-standby-production.up.railway.app";
 
 /// Always the built-in relay; `SCDESK_SYNC_URL` points a test build at another one (a local
 /// `wrangler dev`). Not a user setting: an old saved address is ignored.
@@ -264,5 +268,40 @@ mod join_tests {
     fn a_new_config_has_the_button_on() {
         let p = temp("new", "{}");
         assert!(ConfigStore::load(p).get().discord.room_join);
+    }
+
+    #[test]
+    fn legacy_yandex_login_survives_preferences_and_logout_ignores_stale_ui(){
+        let p=temp("yandex-migration",r#"{"ui":{"yandexRemember":true}}"#);
+        let store=ConfigStore::load(p.clone());assert_eq!(store.get().yandex_remember,Some(true));
+        store.update(|c|c.ui=serde_json::json!({"theme":"light"})).unwrap();
+        let store=ConfigStore::load(p.clone());assert_eq!(store.get().yandex_remember,Some(true));
+        store.update(|c|c.yandex_remember=Some(false)).unwrap();
+        store.update(|c|c.ui=serde_json::json!({"theme":"dark","yandexRemember":true})).unwrap();
+        assert_eq!(ConfigStore::load(p.clone()).get().yandex_remember,Some(false));
+        let _=fs::remove_file(p);
+    }
+
+    #[test]
+    fn simultaneous_login_and_theme_updates_reload_the_latest_state(){
+        let p=temp("yandex-parallel","{}");let store=std::sync::Arc::new(ConfigStore::load(p.clone()));
+        let gate=std::sync::Arc::new(std::sync::Barrier::new(2));
+        let a=store.clone();let barrier=gate.clone();let login=std::thread::spawn(move||{barrier.wait();for _ in 0..20{a.update(|c|c.yandex_remember=Some(true)).unwrap();}});
+        let b=store.clone();let theme=std::thread::spawn(move||{gate.wait();for i in 0..20{b.update(|c|c.ui=serde_json::json!({"theme":format!("theme-{i}")})).unwrap();}});
+        login.join().unwrap();theme.join().unwrap();let restored=ConfigStore::load(p.clone()).get();
+        assert_eq!(restored.yandex_remember,Some(true));assert_eq!(restored.ui["theme"],"theme-19");
+        let _=fs::remove_file(p);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encrypted_yandex_session_and_preference_survive_restart_after_theme_change(){
+        let p=temp("yandex-restart","{}");let vault=p.with_extension("dpapi");
+        crate::protected_login::save(&vault,"synthetic-yandex-session").unwrap();
+        let store=ConfigStore::load(p.clone());store.update(|c|c.yandex_remember=Some(true)).unwrap();
+        store.update(|c|c.ui=serde_json::json!({"theme":"light","lyricsOpen":false})).unwrap();drop(store);
+        assert_eq!(ConfigStore::load(p.clone()).get().yandex_remember,Some(true));
+        assert_eq!(crate::protected_login::load(&vault).unwrap(),"synthetic-yandex-session");
+        crate::protected_login::clear(&vault).unwrap();let _=fs::remove_file(p);
     }
 }

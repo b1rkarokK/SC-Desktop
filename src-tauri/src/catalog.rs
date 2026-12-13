@@ -4,6 +4,12 @@ pub async fn search(state:&AppState,query:&str,offset:u32)->AppResult<(Vec<Track
     search_for(state,query,offset,"all").await
 }
 pub async fn search_for(state:&AppState,query:&str,offset:u32,provider:&str)->AppResult<(Vec<TrackDto>,bool)> {
+    let (tracks,more,_)=search_for_with_health(state,query,offset,provider).await?;Ok((tracks,more))
+}
+pub(crate) async fn search_with_health(state:&AppState,query:&str,offset:u32)->AppResult<(Vec<TrackDto>,bool,bool)> {
+    search_for_with_health(state,query,offset,"all").await
+}
+async fn search_for_with_health(state:&AppState,query:&str,offset:u32,provider:&str)->AppResult<(Vec<TrackDto>,bool,bool)> {
     if provider=="yandex"&&!state.yandex.connected(){return Err(AppError::Config("Войдите в Яндекс: Настройки → Интеграции → Яндекс Музыка".into()));}
     let http=state.http();
     let (a,b,y)=futures::join!(
@@ -21,7 +27,9 @@ pub async fn search_for(state:&AppState,query:&str,offset:u32,provider:&str)->Ap
     state.db.catalog_put(tracks.clone()).await?;
     let mut out=Vec::new();
     for track in tracks.drain(..) {out.push(state.db.track_dto(track.id).await?.unwrap_or_else(||TrackDto::from(&track)));}
-    Ok((out,more))
+    // Visible search keeps partial results; HQ must also know whether another
+    // provider failed before caching a negative recording match.
+    Ok((out,more,error.is_some()))
 }
 pub async fn resolve(state:&AppState,id:u64)->AppResult<(crate::catalog_core::Track,String)> {
     let saved=state.db.catalog_track(id).await?.ok_or_else(||AppError::NotFound)?;

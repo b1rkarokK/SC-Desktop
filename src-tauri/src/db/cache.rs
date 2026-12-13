@@ -444,6 +444,9 @@ impl Db {
     pub async fn quality_next_like(&self,prefix:String)->AppResult<Option<TrackDto>>{
         self.run(move|c|c.query_row(&format!("SELECT {TRACK_COLS} FROM likes l JOIN tracks t ON t.id=l.track_id WHERE NOT EXISTS(SELECT 1 FROM kv WHERE key=?1 || t.id) AND NOT EXISTS(SELECT 1 FROM kv WHERE key=?2 || t.id AND fetched_at>?3) ORDER BY l.position LIMIT 1"),params![prefix,format!("retry:{prefix}"),now()-3600],row_to_dto).optional()).await
     }
+    pub async fn quality_scan_count(&self,prefix:String)->AppResult<(u64,u64)>{
+        self.run(move|c|c.query_row("SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM kv WHERE key=?1 || l.track_id)),0) FROM likes l",[prefix],|r|Ok((r.get(0)?,r.get(1)?)))).await
+    }
     pub async fn likes_page(&self, offset: u32, limit: u32) -> AppResult<Vec<TrackDto>> {
         self.run(move |c| {
             let mut st = c.prepare_cached(&format!(
@@ -1431,6 +1434,7 @@ mod stats_tests {
             db.upsert_tracks(tracks).await.unwrap();db.replace_likes((1..=3).map(|id|(id,"2026-12-12".into())).collect()).await.unwrap();
             assert_eq!(db.quality_next_like(prefix.clone()).await.unwrap().unwrap().id,1);
             db.kv_put("quality:scan:test-v1:1",&true).await.unwrap();
+            assert_eq!(db.quality_scan_count(prefix.clone()).await.unwrap(),(3,1));
             db.kv_put("retry:quality:scan:test-v1:2",&true).await.unwrap();
             assert_eq!(db.quality_next_like(prefix.clone()).await.unwrap().unwrap().id,3);
         }

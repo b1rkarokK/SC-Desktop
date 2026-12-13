@@ -12,7 +12,7 @@ const{YandexPanel}=await import('/src/ui/views/yandex_settings.ts');window.panel
 </script>`);
 const server=await createServer({root,configFile:path.join(root,'vite.config.ts'),server:{host:'127.0.0.1',port:0,strictPort:false}});let browser;
 try{await server.listen();browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/.tools/yandex-settings-fixture.html`);await page.waitForFunction(()=>window.ready);
-assert.equal(await page.getByRole('checkbox').isChecked(),false);
+assert.equal(await page.getByRole('checkbox').isChecked(),true);
 await page.getByRole('button',{name:'Войти в Яндекс',exact:true}).click();await page.getByRole('textbox',{name:'Код входа в Яндекс'}).waitFor();assert.equal(await page.getByRole('textbox',{name:'Код входа в Яндекс'}).inputValue(),'TESTCODE');
 await page.getByRole('button',{name:'Отмена',exact:true}).click();await page.waitForTimeout(5100);assert.equal(await page.evaluate(()=>window.calls.some(c=>c.cmd==='yandex_auth_poll')),false);
 await page.evaluate(()=>window.vaultFailure=true);await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Войти в Яндекс',exact:true}).click();await page.getByRole('button',{name:'Проверить воспроизведение',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.calls.find(c=>c.cmd==='yandex_auth_poll').args.remember),true);await page.getByText('Вход выполнен на время работы SC Desk. Сохранить его в системном хранилище не удалось.',{exact:true}).waitFor();

@@ -24,6 +24,7 @@ import { openPalette } from './ui/palette';
 import { initRoomEvents } from './ui/views/rooms';
 import { currentLang, T } from './ui/i18n';
 import { playbackErrors } from './ui/playback_error';
+import {updateSourceGroups} from './ui/search_groups';
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -58,6 +59,8 @@ async function boot(): Promise<void> {
       lyricsData.setTrack(e.payload);
     }),
     listen<Track>('catalog:quality', e => store.updateTrack(e.payload)),
+    listen<Track[][]>('recording:sources',e=>updateSourceGroups(e.payload)),
+    listen<import('./ui/store').QualityOffer[]>('quality:offers',e=>store.setQualityOffers(e.payload)),
     listen<import('./ui/store').AvailableQuality>('quality:verified', e => store.setAvailableQuality(e.payload)),
     listen<number>('player:seek', (e) => clock.reset(e.payload)),
     listen<{ id: number; ms: number }>('player:lyrics-shift', (e) => lyricsData.setShift(e.payload.id, e.payload.ms)),

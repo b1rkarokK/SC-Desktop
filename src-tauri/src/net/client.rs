@@ -454,15 +454,25 @@ impl HttpClient {
     }
     /// A plain GET with this user agent (a VPN panel answers by the client it sees).
     pub async fn get_text_ua(&self, url: &str, ua: &str, extra: &[(&str, &str)]) -> AppResult<String> {
-        let mut req = self.client.get(url).header("user-agent", ua);
+        let mut req = self.client.get(url).header("user-agent", ua).timeout(Duration::from_secs(12));
         for (k, v) in extra {
             req = req.header(*k, *v);
         }
-        let resp = req.send().await?;
+        let mut resp = req.send().await?;
+        // Panels may return HTTP 200 and a dummy server for a device-limit error.
+        // Interpret the documented flags before accepting any subscription body.
+        let flag=|name:&str|resp.headers().get(name).and_then(|v|v.to_str().ok()).is_some_and(|v|v.trim().eq_ignore_ascii_case("true")||v.trim()=="1");
+        if flag("x-hwid-max-devices-reached")||flag("x-hwid-limit"){
+            return Err(AppError::Config("Сервис сообщил: достигнут лимит устройств подписки. Освободите место в кабинете поставщика или импортируйте разрешённый экспорт через интерфейс Happ.".into()));
+        }
+        if flag("x-hwid-not-supported"){
+            return Err(AppError::Config("Сервис сообщил, что не принял HWID. SC Desk отправляет собственный идентификатор устройства; проверьте поддержку клиента у поставщика подписки.".into()));
+        }
         if !resp.status().is_success() {
             return Err(AppError::from_status(resp.status()));
         }
-        Ok(resp.text().await?)
+        let mut body=Vec::new();while let Some(chunk)=resp.chunk().await?{if body.len()+chunk.len()>4*1024*1024{return Err(AppError::Network("Подписка превышает лимит загрузки".into()));}body.extend_from_slice(&chunk);}
+        String::from_utf8(body).map_err(|_|AppError::Parse("Подписка не содержит текстовый список серверов".into()))
     }
 
     pub async fn get_text(&self, url: &str, profile: Profile, auth: Option<&str>) -> AppResult<String> {
@@ -511,6 +521,32 @@ fn host_of(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn subscription_sends_hwid_and_distinguishes_limit_flags_from_valid_body() {
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address=listener.local_addr().unwrap();
+        let fixture=tokio::spawn(async move {
+            for flag in ["x-hwid-max-devices-reached: true","x-hwid-not-supported: true","x-hwid-limit: false"] {
+                let (mut socket,_)=listener.accept().await.unwrap();
+                let mut request=Vec::new();let mut buffer=[0;1024];
+                while !request.windows(4).any(|p|p==b"\r\n\r\n") {
+                    let n=socket.read(&mut buffer).await.unwrap();assert!(n>0);request.extend_from_slice(&buffer[..n]);assert!(request.len()<8192);
+                }
+                assert!(String::from_utf8_lossy(&request).to_ascii_lowercase().contains("x-hwid: scdesk-test-device"));
+                let body="vless://synthetic@server.example:443#test";
+                socket.write_all(format!("HTTP/1.1 200 OK\r\n{flag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let mut cfg=crate::config::AppConfig::default();cfg.ui=serde_json::json!({"scBypass":"off"});
+        let client=super::HttpClient::new(&cfg).unwrap();
+        for expected_block in [true,true,false] {
+            let result=client.get_text_ua(&format!("http://{address}/subscription"),"SCDesk-test",&[("x-hwid","scdesk-test-device")]).await;
+            if expected_block {assert!(matches!(result,Err(crate::error::AppError::Config(_))));}
+            else {assert!(result.unwrap().starts_with("vless://"));}
+        }
+        fixture.await.unwrap();
+    }
     use super::*;
 
     #[test]

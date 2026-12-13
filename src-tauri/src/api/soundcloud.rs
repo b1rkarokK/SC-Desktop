@@ -632,11 +632,11 @@ impl SoundCloud {
             if let Some(auth) = &track.track_authorization {
                 url.query_pairs_mut().append_pair("track_authorization", auth);
             }
-            let resolved: ResolvedStream = match self.get(url).await {
+            let resolved: ResolvedStream = match tokio::time::timeout(std::time::Duration::from_secs(25),self.get(url)).await.unwrap_or_else(|_|Err(AppError::Network("Сервер адреса потока не ответил вовремя".into()))) {
                 Ok(r) => r,
-                Err(AppError::NotFound|AppError::Forbidden) if i + 1 < candidates.len() => {
+                Err(error @ (AppError::NotFound|AppError::Forbidden|AppError::Network(_))) if i + 1 < candidates.len() => {
                     tracing::info!(track = track.id, protocol = %tc.format.protocol, mime = %tc.format.mime_type, "format not served, trying the next one");
-                    last = AppError::NotFound;
+                    last = error;
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -648,7 +648,9 @@ impl SoundCloud {
                 other => Err(AppError::UnsupportedStream(format!("протокол {other}"))),
             };
             match got {
-                Err(error @ (AppError::NotFound|AppError::Forbidden)) if i + 1 < candidates.len() => last = error,
+                Err(error @ (AppError::NotFound|AppError::Forbidden|AppError::Network(_))) if i + 1 < candidates.len() => {
+                    tracing::debug!(track=track.id,kind=error.kind(),"audio route failed, trying another stream format");last = error;
+                },
                 other => return other,
             }
         }

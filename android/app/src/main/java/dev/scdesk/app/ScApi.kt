@@ -207,7 +207,7 @@ class ScApi(private val store: Store) {
     fun loginAccount(token: String, clientId: String): Pair<Long,String> {
         val u="$base/me".toHttpUrl().newBuilder().addQueryParameter("client_id",clientId).build()
         val req=Request.Builder().url(u).header("User-Agent",USER_AGENT).header("Authorization","OAuth $token").build()
-        return http.newCall(req).execute().use { r ->
+        return http.newBuilder().callTimeout(12,java.util.concurrent.TimeUnit.SECONDS).build().newCall(req).execute().use { r ->
             if(!r.isSuccessful) throw IOException("SoundCloud ${r.code}")
             val j=JSONObject(r.body?.string() ?: throw IOException("Пустой ответ SoundCloud"))
             val id=j.optLong("id"); if(id<=0) throw IOException("SoundCloud не подтвердил аккаунт")
@@ -219,8 +219,13 @@ class ScApi(private val store: Store) {
         /** The public client_id is in the scripts of soundcloud.com; read from there like the computer does. */
         fun discoverClientId(): String {
             // the site may hang (a provider that blocks it): the answer is not waited for longer than this
-            val quick = http.newBuilder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
-            fun fetch(u: String): String = quick.newCall(Request.Builder().url(u).header("User-Agent", USER_AGENT).build()).execute().use { it.body?.string() ?: "" }
+            val deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8)
+            fun fetch(u: String): String {
+                val remaining=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime())
+                if(remaining<=0)throw IOException("Не удалось обновить параметры входа за 8 секунд")
+                val quick=http.newBuilder().callTimeout(remaining,java.util.concurrent.TimeUnit.MILLISECONDS).build()
+                return quick.newCall(Request.Builder().url(u).header("User-Agent",USER_AGENT).build()).execute().use {it.body?.string() ?: ""}
+            }
             val html = fetch("https://soundcloud.com/")
             val scripts = Regex("src=\"(https://a-v2\\.sndcdn\\.com/assets/[^\"]+\\.js)\"").findAll(html).map { it.groupValues[1] }.toList().asReversed()
             for (s in scripts.take(8)) {

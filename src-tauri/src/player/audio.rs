@@ -61,6 +61,7 @@ pub enum AudioCmd {
     Stop,
     Seek(Duration),
     Volume(f32),
+    Analysis {generation:u64,gain:f32,end_ms:Option<u64>},
     /// the next `Load` starts paused at 0:00 (a room holds the track until everybody is ready)
     Hold(bool),
     /// 1 ± a little faster / slower than the effects' speed, to bring a room back together
@@ -182,8 +183,8 @@ struct Engine {
     /// every couple of seconds makes the Windows audio service (audiodg) grow by megabytes a minute
     names: std::sync::Mutex<Option<(Instant, Vec<String>, Option<String>)>>,
     ticks: u32,
-    /// loudness gain and length of the current track
-    gain: f32,
+    /// Per-track gain; a fading-out sink keeps its own instance.
+    live_gain: Arc<std::sync::atomic::AtomicU32>,
     /// the next Load starts paused (a room)
     hold: bool,
     /// What the sink counts is output time (a sped-up track plays through in less of it). The track's own time,
@@ -215,7 +216,7 @@ impl Engine {
         Self {
             eq,
             fx,
-            gain: 1.0,
+            live_gain: Arc::new(std::sync::atomic::AtomicU32::new(1.0f32.to_bits())),
             hold: false,
             trim: 1.0,
             duration_ms: 0,
@@ -297,7 +298,7 @@ impl Engine {
                 self.kill_preview();
                 self.generation = generation;
                 self.current = Some(data);
-                self.gain = gain;
+                self.live_gain=Arc::new(std::sync::atomic::AtomicU32::new(gain.to_bits()));
                 self.duration_ms = duration_ms;
                 self.end_ms = end_ms;
                 self.near_end_sent = false;
@@ -365,6 +366,11 @@ impl Engine {
                 self.end_fade();
                 if let Some(s) = &self.sink {
                     s.pause();
+                }
+            }
+            AudioCmd::Analysis{generation,gain,end_ms}=>{
+                if generation==self.generation&&gain.is_finite()&&gain>0.0{
+                    self.live_gain.store(gain.to_bits(),Ordering::Relaxed);self.end_ms=end_ms;
                 }
             }
             AudioCmd::Stop => {
@@ -634,7 +640,7 @@ impl Engine {
         sink.set_volume(perceptual(self.volume));
         sink.set_speed(self.fx.speed() * self.trim);
         let eq = Equalizer::new(decoder, self.eq.clone());
-        sink.append(Effects::new(eq, self.fx.clone(), self.gain));
+        sink.append(Effects::new_live(eq, self.fx.clone(), self.live_gain.clone()));
         if let Some(at) = resume_at {
             if let Err(e) = sink.try_seek(at) {
                 tracing::warn!(error = %e, "resume seek failed");

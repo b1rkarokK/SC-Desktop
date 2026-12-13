@@ -284,6 +284,7 @@ pub struct Player {
     stand_in: Mutex<Option<(u64, f32)>>,
     /// the next track's audio, fetched while the current one plays (one slot)
     prefetched: Mutex<Vec<(u64, Arc<Vec<u8>>, Option<f32>)>>,
+    prefetch_pending: Arc<Mutex<HashSet<u64>>>,
     /// counts the starts and stops of the Alt preview: a start whose download ends after a stop is dropped
     preview_seq: AtomicU64,
     /// the audio of the track that plays now (for the lyrics alignment, see lyrics_align.rs)
@@ -353,6 +354,7 @@ impl Player {
             drm_only: Mutex::new(HashSet::new()),
             stand_in: Mutex::new(None),
             prefetched: Mutex::new(Vec::new()),
+            prefetch_pending: Arc::new(Mutex::new(HashSet::new())),
             preview_seq: AtomicU64::new(0),
             listen_open: Mutex::new(None),
             self_ref: std::sync::OnceLock::new(),
@@ -907,7 +909,7 @@ impl Player {
             None => {
                 let bytes = data.clone();
                 let started = std::time::Instant::now();
-                let a = tauri::async_runtime::spawn_blocking(move || fx::analyse(&bytes)).await.unwrap_or_default();
+                let a = tauri::async_runtime::spawn_blocking(move || {let _priority=crate::background_work::LowPriority::new();fx::analyse(&bytes)}).await.unwrap_or_default();
                 tracing::debug!(track = track_id, ms = started.elapsed().as_millis() as u64, "audio analysis finished");
                 let mut gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
                 if gains.len() > 2000 {
@@ -1811,7 +1813,8 @@ impl Player {
                     match fetched {
                         Fetched::Bytes(data) => {
                             let mut data = Arc::new(data);
-                            let mut sound = this.gain_for(track.id, &data).await;
+                            let defer_analysis=!this.fx.normalize()&&state.config.get().ui["qualityStart"].as_str()!=Some("wait");
+                            let mut sound=if defer_analysis{this.gains.lock().unwrap_or_else(|e|e.into_inner()).get(&track.id).copied().unwrap_or_default()}else{this.gain_for(track.id,&data).await};
                             state.quality.start(this.app.clone(),track.clone(),data.clone(),sound);
                             if state.config.get().ui["qualityStart"].as_str()==Some("wait") {
                                 let limit=std::time::Instant::now()+Duration::from_secs(20);
@@ -1856,7 +1859,18 @@ impl Player {
                             }
                             let start_ms = if held { 0 } else { resumed.unwrap_or(sound.start_ms) };
                             crate::wave_ear::learn_cached(state.db.clone(),track.id,data.clone(),state.config.get().wave_ai,state.wave_ai.clone());
-                            this.out(AudioCmd::Load { data, generation, gain: sound.gain, duration_ms: track.duration_ms, fade, start_ms, end_ms: sound.end_ms });
+                            this.out(AudioCmd::Load { data:data.clone(), generation, gain: sound.gain, duration_ms: track.duration_ms, fade, start_ms, end_ms: sound.end_ms });
+                            if defer_analysis&&sound.lufs.is_none(){
+                                let warm=this.clone();let id=track.id;
+                                tauri::async_runtime::spawn(async move{
+                                    let permit=tauri::async_runtime::spawn_blocking(crate::background_work::wait).await.ok().flatten();
+                                    let Some(_permit)=permit else{return;};
+                                    if warm.generation.load(Ordering::SeqCst)!=generation{return;}
+                                    let analysis=warm.gain_for(id,&data).await;
+                                    warm.app.state::<AppState>().quality.source_analysis(id,analysis);
+                                    warm.audio.send(AudioCmd::Analysis{generation,gain:analysis.gain,end_ms:analysis.end_ms});
+                                });
+                            }
                             if held {
                                 this.room_held.store(true, Ordering::SeqCst);
                             }
@@ -1954,7 +1968,7 @@ impl Player {
         }
         let (app, bytes) = (self.app.clone(), bytes.to_vec());
         tauri::async_runtime::spawn(async move {
-            let feat = tauri::async_runtime::spawn_blocking(move || crate::audio_feat::compute(&bytes)).await.ok().flatten();
+            let feat = tauri::async_runtime::spawn_blocking(move || {let _budget=crate::background_work::wait()?;let _priority=crate::background_work::LowPriority::new();crate::audio_feat::compute(&bytes)}).await.ok().flatten();
             if let Some(f) = feat {
                 crate::audio_feat::put(track_id, f);
                 let _ = app.state::<AppState>().db.audio_feat_put(track_id, f).await;
@@ -2137,8 +2151,10 @@ impl Player {
         }) else {
             return;
         };
+        let Some(pending)=PrefetchPending::acquire(self.prefetch_pending.clone(),next.id) else{return;};
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
+            let _pending=pending;
             // let the current track settle first
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             if !this.upcoming(PREFETCH_AHEAD).iter().any(|t| t.id == next.id) {
@@ -2175,7 +2191,9 @@ impl Player {
                     let data = Arc::new(data);
                     // measured now, so the next start stays instant
                     let analysis=this.gain_for(next.id, &data).await;
-                    this.app.state::<AppState>().quality.start(this.app.clone(),next.clone(),data.clone(),analysis);
+                    // Quality alternatives are prepared when selected, not for every
+                    // speculative queue item while foreground audio is downloading.
+                    let _=analysis;
                     let mut slot=this.prefetched.lock().unwrap_or_else(|e|e.into_inner());
                     if quality_mode!=crate::audio_quality::Mode::from_ui(&this.app.state::<AppState>().config.get().ui) {return;}
                     slot.push((next.id, data, stand_in));drop(slot);
@@ -2303,22 +2321,29 @@ impl Player {
                 self.needs_load.store(true,Ordering::SeqCst);
                 let err = AppError::Audio(message);
                 self.emit_error(&err);
-                let failures = {
+                {
                     let mut s = self.lock();
                     s.loading = false;
                     s.playing = false;
                     s.failures += 1;
-                    s.failures
-                };
-                self.emit();
-                if failures < MAX_AUTO_SKIPS {
-                    self.advance(true);
                 }
+                self.emit();
+                // A decoder failure is not the end of a song. Keep the failed item
+                // selected so the error and Retry action refer to that recording.
             }
             _ => {}
         }
     }
 }
+
+struct PrefetchPending {pending:Arc<Mutex<HashSet<u64>>>,id:u64}
+impl PrefetchPending {
+    fn acquire(pending:Arc<Mutex<HashSet<u64>>>,id:u64)->Option<Self>{
+        if !pending.lock().unwrap_or_else(|e|e.into_inner()).insert(id){return None;}
+        Some(Self{pending,id})
+    }
+}
+impl Drop for PrefetchPending {fn drop(&mut self){self.pending.lock().unwrap_or_else(|e|e.into_inner()).remove(&self.id);}}
 
 #[cfg(test)]
 mod spread_tests {

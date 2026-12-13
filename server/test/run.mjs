@@ -19,10 +19,19 @@ const id = 'test' + Math.random().toString(36).slice(2).padEnd(20, 'x');
 const a = await open(id), b = await open(id);
 await sleep(300);
 ok(a.got[0]?.t === 'hello' && b.got[0]?.t === 'hello', 'hello on connect');
-a.ws.send(JSON.stringify({ t: 'send', blob: 'ephemeral-1', id: 'm1' }));
+a.ws.send(JSON.stringify({ t: 'send', blob: 'ephemeral-1', id: 'm1',dedupe:true }));
 await sleep(300);
 ok(b.got.some((m) => m.t === 'msg' && m.blob === 'ephemeral-1' && m.seq === 0), 'a relayed message reaches the other client');
 ok(a.got.some((m) => m.id === 'm1'), 'the sender recognises its own message');
+const acknowledgements=a.got.filter(m=>m.id==='m1').length;
+a.ws.send(JSON.stringify({t:'send',blob:'ephemeral-1',id:'m1',dedupe:true}));
+await sleep(300);
+ok(b.got.filter(m=>m.blob==='ephemeral-1').length===1,'retry after lost acknowledgement is not delivered twice');
+ok(a.got.filter(m=>m.id==='m1').length===acknowledgements+1,'a repeated message is acknowledged again');
+a.ws.send(JSON.stringify({t:'send',blob:'legacy-session-one',id:'peer-1'}));
+a.ws.send(JSON.stringify({t:'send',blob:'legacy-session-two',id:'peer-1'}));
+await sleep(300);
+ok(b.got.some(m=>m.blob==='legacy-session-one')&&b.got.some(m=>m.blob==='legacy-session-two'),'legacy restarted counters are not mistaken for globally unique IDs');
 
 // 2. a `keep` message is stored: a client that joins later catches up with ?since=
 a.ws.send(JSON.stringify({ t: 'send', blob: 'kept-1', keep: true }));

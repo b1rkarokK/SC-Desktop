@@ -124,6 +124,7 @@ fun Root(app: App, pairLink: String? = null) {
     var big by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf(false) }
     var scan by remember { mutableStateOf(pairLink != null) }
+    var pendingPairLink by remember { mutableStateOf(pairLink) }
     var eqOpen by remember { mutableStateOf(false) }
     /** a page over the tabs: "settings", "history" or "stats" */
     var page by remember { mutableStateOf<String?>(null) }
@@ -172,7 +173,7 @@ fun Root(app: App, pairLink: String? = null) {
         delay(700)
         C.coverAccent = withContext(Dispatchers.IO) { CoverCache.accentOf(art) }
     }
-    LaunchedEffect(pairLink) { if (pairLink != null) scan = true }
+    LaunchedEffect(pairLink) { if (pairLink != null) { pendingPairLink = pairLink; scan = true } }
 
     // a track picked here plays here: what plays on the computer is stopped
     val playScope = rememberCoroutineScope()
@@ -315,7 +316,7 @@ fun Root(app: App, pairLink: String? = null) {
                     Tab.More -> MoreTab(
                         app, account,
                         onLogin = { login = true },
-                        onScan = { scan = true },
+                        onScan = { pendingPairLink = null; scan = true },
                         onPage = { page = it },
                         onCheckUpdate = { updateMsg = "Проверяем…"; checkUpdate(true) },
                         updateMsg = updateMsg,
@@ -355,7 +356,7 @@ fun Root(app: App, pairLink: String? = null) {
             enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
         ) {
-            DevicesPanel(app, shown, onClose = { devices = false }, onLinkPc = { devices = false; scan = true }, onEq = { devices = false; eqOpen = true }, onControl = { control = it })
+            DevicesPanel(app, shown, onClose = { devices = false }, onLinkPc = { devices = false; pendingPairLink = null; scan = true }, onEq = { devices = false; eqOpen = true }, onControl = { control = it })
         }
 
         when (page) {
@@ -365,17 +366,21 @@ fun Root(app: App, pairLink: String? = null) {
             "friends" -> FriendsScreen(app, shown, play) { page = null }
             "playlists" -> SharedScreen(app, shown, play) { page = null }
             "rooms" -> RoomsScreen(app) { page = null }
-            "settings" -> SettingsScreen(app, onEq = { eqOpen = true }, onUnlinked = { account++ }, onPage = { page = it }, onSignOut = signOut, onCheckUpdate = { updateMsg = "Проверяем…"; checkUpdate(true) }, updateMsg = updateMsg) { page = null }
+            "settings" -> SettingsScreen(app, onEq = { eqOpen = true }, onLinkPc = { pendingPairLink = null; scan = true }, onUnlinked = { control = null; lastRemote = null; account++ }, onPage = { page = it }, onSignOut = signOut, onCheckUpdate = { updateMsg = "Проверяем…"; checkUpdate(true) }, updateMsg = updateMsg) { page = null }
         }
         if (lyricsOpen) shown.track?.let { LyricsScreen(app, shown, it) { lyricsOpen = false } }
         if (eqOpen) EqScreen(app) { eqOpen = false }
-        if (scan) ScanScreen(app, pairLink, onBack = { scan = false }, onLogin = { scan = false; login = true }) {
+        if (scan) ScanScreen(app, pendingPairLink, onBack = { scan = false; pendingPairLink = null }, onLogin = { scan = false; pendingPairLink = null; login = true }) {
             scan = false
+            pendingPairLink = null
+            control = null
+            lastRemote = null
             account++
             app.engine.connect()
+            app.link.stop()
             app.link.refreshConnection()
         }
-        if (login) LoginScreen(app, onBack = { login = false }, onQr = { login = false; scan = true }) {
+        if (login) LoginScreen(app, onBack = { login = false }, onQr = { login = false; pendingPairLink = null; scan = true }) {
             login = false
             account++
             app.engine.connect()
@@ -624,10 +629,10 @@ private fun MoreTab(app: App, account: Int, onLogin: () -> Unit, onScan: () -> U
                 Text("Если на компьютере в SC Desk уже есть вход, наведите камеру на его QR-код: пароль не нужен. Вход через Google или Apple напрямую здесь не работает, для него это единственный путь.", color = C.faint, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        if (!linked) Card {
+        Card {
             Text("Компьютер", color = C.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Text("Наведите камеру на QR-код из SC Desk: музыку можно будет играть то на компьютере, то на телефоне. Если на компьютере нет входа, он возьмёт его с телефона.", color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
-            BigButton("Подключить компьютер", false, onScan)
+            Text(if (linked) "Сохранено подключение: ${app.store.pcName.ifEmpty { "SC Desk" }}. После отключения на ПК отсканируйте новый QR-код для повторного подключения." else "Наведите камеру на QR-код из SC Desk: музыку можно будет играть то на компьютере, то на телефоне. Если на компьютере нет входа, он возьмёт его с телефона.", color = C.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+            BigButton(if (linked) "Подключить заново по QR" else "Подключить компьютер", false, onScan)
             Text("На компьютере: Настройки, Интеграции, «Подключить телефон» или «Войти по QR с телефона».", color = C.faint, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {

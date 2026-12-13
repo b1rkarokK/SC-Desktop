@@ -7,8 +7,10 @@ import { T } from './i18n';
 class PlaybackErrorPanel {
   readonly el=h('div',{class:'playback-error',role:'alert',hidden:true});
   private trackId:number|null=null;
-  constructor(){store.on('player',()=>{const s=store.snapshot;if(s?.playing&&!s.loading || s?.track&&this.trackId!==s.track.id)this.el.hidden=true;});}
+  private shownAt=0;
+  constructor(){store.on('player',()=>{const s=store.snapshot;if(Date.now()-this.shownAt>12_000&&s?.playing&&!s.loading)this.el.hidden=true;});}
   show(error:AppErrorPayload):void {
+    this.shownAt=Date.now();
     this.trackId=error.track_id ?? store.currentId();
     const retry=h('button',{type:'button',class:'btn',text:T('Повторить')});
     retry.addEventListener('click',async()=>{this.el.hidden=true;try{await api.retry();}catch(e){this.show({kind:'network',message:errorMessage(e)});}});

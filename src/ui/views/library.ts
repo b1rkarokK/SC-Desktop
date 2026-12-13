@@ -17,6 +17,9 @@ import { T } from '../i18n';
 import { collectionFolders, folderOf, isPinned } from '../collections';
 import { prefs } from '../prefs';
 import {TrackFilters} from '../track_filters';
+import {invoke} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
+interface ScanStatus{total:number;checked:number;phase:number}
 
 export class LibraryView implements View {
   el: HTMLElement;
@@ -27,6 +30,7 @@ export class LibraryView implements View {
   private dupesBtn = btn(T('Дубли'), I.copy);
   private list: VirtualList<Track>;
   private trackTotal = 0;
+  private qualityScan=h('div',{class:'muted small library-quality-progress',hidden:true,role:'status'});
   private filters=new TrackFilters(()=>void this.applyFilters());
   private filterLoad:Promise<Track[]>|null=null;
   private filteredTracks:Track[]=[];
@@ -56,9 +60,11 @@ export class LibraryView implements View {
     this.list = new VirtualList<Track>(new ArraySource(), trackRowRenderer(), rowHeight());
     this.list.onRowActivate((i) => (this.filters.active?api.playTracks(this.filteredTracks,i):api.playLikes(i)).catch((e) => toast(errorMessage(e),'error')));
     this.el = h('section', { class: 'view' }, viewHead(T('Лайки'), h('div', { class: 'row-actions' }, this.dupesBtn, this.importBtn, this.syncBtn)), h('div', { class: 'tabs-row' }, this.tabs.el),this.filters.el, this.body);
+    this.filters.el.before(this.qualityScan);
+    void listen<ScanStatus>('quality:scan-progress',e=>this.renderQualityScan(e.payload));
     const refresh = () => this.list.refresh();
     store.on('player', refresh);
-    store.on('quality',()=>{if(this.filters.active)void this.applyFilters();});
+    store.on('quality',()=>{if(this.filters.active)void this.applyFilters();else refresh();});
     // the playing like follows the skips: when it leaves the screen, the list moves to it
     let shownId: number | null = null;
     store.on('player', () => {
@@ -91,12 +97,18 @@ export class LibraryView implements View {
   }
 
   show(tab?: LibTab): void {
+    void invoke<ScanStatus>('quality_library_status').then(s=>this.renderQualityScan(s)).catch(()=>{});
     if (tab) this.tabs.select(tab);
     void this.refreshCounts();
     if (!this.loadedTracks) void this.reloadTracks();
     if (this.playlists === null) void this.loadPlaylists(false);
     if (this.artists === null) void this.loadArtists(false);
     this.renderTab();
+  }
+  private renderQualityScan(s:ScanStatus){
+    this.qualityScan.hidden=!s.total||s.checked>=s.total;
+    const phase=s.phase===1?T('Синхронизируем лайки'):s.phase===2?T('Проверяем доступные форматы'):s.phase===3?T('Пауза, чтобы не мешать работе'):s.phase===4?T('Недоступные источники проверим позже'):T('Фоновая проверка качества');
+    this.qualityScan.textContent=`${phase} · ${s.checked} / ${s.total}`;
   }
 
   private renderTab(): void {

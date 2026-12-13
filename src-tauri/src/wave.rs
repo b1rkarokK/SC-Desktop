@@ -459,6 +459,7 @@ pub async fn generate_with(state: &AppState, batch: usize, exclude: &HashSet<u64
     let (sc,catalog)=futures::join!(generate_soundcloud_with(state,pool_size,exclude,gen),crate::catalog_wave::generate_with_context(state,pool_size,exclude,familiar,context.as_deref()));
     let mut candidates=catalog.unwrap_or_default();
     match sc {Ok(v)=>candidates.extend(v),Err(_) if !candidates.is_empty()=>{},Err(e)=>return Err(e)};
+    crate::quality_upgrade::remember_recordings(state,&candidates).await?;
     let out=crate::catalog_wave::rank_pool(state,candidates,batch,exclude,familiar,context.as_deref(),mood).await?;
     for t in &out {if crate::catalog_core::is_external(t.id){state.wave.reasons.lock().unwrap_or_else(|p|p.into_inner()).insert(t.id,"по вашему вкусу из дополнительного каталога".into());}}
     state.wave.note_artists(&out.iter().map(|t|t.user_id).collect::<Vec<_>>());

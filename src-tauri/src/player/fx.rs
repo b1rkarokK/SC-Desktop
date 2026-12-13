@@ -244,6 +244,7 @@ pub struct Effects<S> {
     shared: Arc<FxShared>,
     /// loudness gain of this track (1.0 = as is)
     gain: f32,
+    live_gain: Arc<AtomicU32>,
     channels: u16,
     channel: u16,
     lanes: Vec<Lane>,
@@ -258,6 +259,10 @@ pub struct Effects<S> {
 
 impl<S: Source<Item = f32>> Effects<S> {
     pub fn new(inner: S, shared: Arc<FxShared>, gain: f32) -> Self {
+        Self::new_live(inner,shared,Arc::new(AtomicU32::new(gain.to_bits())))
+    }
+    pub fn new_live(inner:S,shared:Arc<FxShared>,live_gain:Arc<AtomicU32>)->Self {
+        let gain=f32::from_bits(live_gain.load(Ordering::Relaxed));
         let channels = inner.channels().max(1);
         // the reverb lanes are allocated only once reverb is turned on
         Self {
@@ -266,6 +271,7 @@ impl<S: Source<Item = f32>> Effects<S> {
             norm: shared.normalize(),
             shared,
             gain,
+            live_gain,
             channels,
             channel: 0,
             lanes: Vec::new(),
@@ -282,6 +288,7 @@ impl<S: Source<Item = f32>> Iterator for Effects<S> {
     fn next(&mut self) -> Option<f32> {
         let x = self.inner.next()?;
         if self.counter == 0 && self.channel == 0 {
+            self.gain=f32::from_bits(self.live_gain.load(Ordering::Relaxed));
             self.wet = self.shared.reverb();
             self.norm = self.shared.normalize();
             if self.wet > 0.0 && self.lanes.is_empty() {
@@ -344,6 +351,17 @@ impl<S: Source<Item = f32>> Source for Effects<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deferred_analysis_updates_normalization_without_restarting_audio(){
+        let shared=FxShared::new(0.0,1.0,false);let gain=Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let mut source=Effects::new_live(rodio::buffer::SamplesBuffer::new(1,48_000,vec![0.1;12_000]),shared.clone(),gain.clone());
+        assert!((&mut source).take(2048).all(|v|(v-0.1).abs()<1e-6));
+        gain.store(2.0f32.to_bits(),Ordering::Relaxed);
+        assert!((&mut source).take(2048).all(|v|(v-0.1).abs()<1e-6));
+        shared.set(0.0,1.0,true);
+        for _ in (&mut source).take(2048){}
+        assert!((&mut source).take(2048).all(|v|(v-0.2).abs()<1e-6));
+    }
 
     #[test]
     fn normalization_can_be_enabled_mid_track_without_losing_the_measured_gain() {

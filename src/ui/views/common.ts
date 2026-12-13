@@ -86,6 +86,7 @@ export function staticTrackList(tracks: Track[], onPlay?: () => void): HTMLEleme
     if (b.top < 60 || b.bottom > window.innerHeight - 100) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
   store.on('player', refresh);
+  store.on('quality', refresh);
   store.on('likes', refresh);
   store.on('dislikes', refresh);
   return box;

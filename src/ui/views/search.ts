@@ -96,7 +96,7 @@ export class SearchView implements View {
     this.list.onRowActivate((i) => api.playTracks(this.source.items, i).catch((e) => toast(errorMessage(e), 'error')));
     const refresh = () => this.list.refresh();
     store.on('player', refresh);
-    store.on('quality',()=>void this.applyFilters());
+    store.on('quality',()=>{if(this.filters.active)void this.applyFilters(true);else this.list.refresh();});
     this.moreButton.addEventListener('click',()=>void this.more(this.seq));
     store.on('likes', ()=>{refresh();this.filters.invalidateDates();if(this.filters.active)window.setTimeout(()=>void this.applyFilters(),400);});
     store.on('dislikes', refresh);

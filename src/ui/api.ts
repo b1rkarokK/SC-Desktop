@@ -215,6 +215,7 @@ export interface AppConfig {
   fx?: FxConfig;
   discord: DiscordConfig;
   start_minimized: boolean;
+  yandex_remember?: boolean | null;
   ui: Record<string, unknown>;
 }
 
