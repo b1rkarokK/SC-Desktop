@@ -19,6 +19,7 @@ export default defineConfig({
     target: ['es2021', 'chrome105', 'safari15'],
     outDir: 'dist',
     sourcemap: false,
-    cssCodeSplit: false,
+    // Keep optional appearance styles out of the startup stylesheet.
+    cssCodeSplit: true,
   },
 });

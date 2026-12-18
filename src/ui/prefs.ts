@@ -42,6 +42,7 @@ export interface UiPrefs {
   search?: { query: string; tab: 'all' | 'tracks' | 'users' | 'playlists'; history: string[]; provider?: string };
   audioQuality?: 'stream' | 'high' | 'lossless' | 'best';
   qualityStart?: 'instant' | 'wait';
+  qualityAutoUpgrade?: boolean;
   seenFeatures?: string[];
   lyricsHearModel?: 'base' | 'small';
   lyricsWordAlign?:boolean;

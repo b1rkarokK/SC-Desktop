@@ -2315,6 +2315,7 @@ impl Player {
                 self.lock().loading = false;
                 self.emit();
                 let _ = self.app.emit("player:seek", self.position_ms());
+                if let Some(track)=self.current(){self.app.state::<AppState>().quality.auto_upgrade(&self.app,track.id,false);}
             }
             AudioEvent::Error { generation, message } if generation == current => {
                 self.reset_eq_comparison();

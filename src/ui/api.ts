@@ -207,6 +207,7 @@ export interface DiscordConfig {
 }
 
 export interface AppConfig {
+  appearance_mode?: 'classic' | 'canvas';
   net_mode: NetMode;
   proxy: string | null;
   chrome_version: number;

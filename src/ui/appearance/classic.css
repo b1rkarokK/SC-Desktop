@@ -1,0 +1,5 @@
+/* Only the selected layout asset is loaded. Shared component styles stay in styles.css. */
+[data-appearance='classic'] #lyrics { border-left: 1px solid var(--border); }
+[data-appearance='classic'] #player { border-top: 1px solid var(--border); }
+[data-appearance='classic'] .view-head,
+[data-appearance='classic'] .ly-head { border-bottom: 1px solid var(--border); }

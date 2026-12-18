@@ -1,0 +1,42 @@
+/* No extra UI tree, images, effects, timers or background renderer. */
+[data-appearance='canvas'] #app {
+  grid-template-columns: minmax(0,1fr) var(--ly-w);
+  grid-template-rows: 36px auto minmax(0,1fr) 72px;
+  grid-template-areas: 'title title' 'nav nav' 'center lyrics' 'player player';
+  gap: 8px 14px;
+}
+[data-appearance='canvas'] #titlebar,
+[data-appearance='canvas'] #player,
+[data-appearance='canvas'] .nav-panel { background: var(--bg); }
+[data-appearance='canvas'] #app.lyrics-closed {
+  grid-template-columns: minmax(0,1fr);
+  grid-template-areas: 'title' 'nav' 'center' 'player';
+}
+[data-appearance='canvas'] #nav { margin: 0 12px; }
+[data-appearance='canvas'] .nav-panel {
+  position: static; width: 100%; min-height: 46px; height: auto; flex-direction: row; align-items: center;
+  transition: none; overflow: visible;
+}
+[data-appearance='canvas'] #nav:hover .nav-panel,
+[data-appearance='canvas'] #nav:has(:focus-visible) .nav-panel { width: 100%; }
+[data-appearance='canvas'] .nav-list { flex: 1; flex-direction: row; flex-wrap: wrap; padding: 0; gap: 4px; min-width: 0; }
+[data-appearance='canvas'] .nav-item { height: 36px; padding: 0 8px; border: 0; border-radius: var(--radius); gap: 6px; }
+[data-appearance='canvas'] .nav-item.is-active { background: var(--tint); }
+[data-appearance='canvas'] .nav-label { opacity: 1; transition: none; font-size: 12px; }
+[data-appearance='canvas'] .nav-user .nav-label { display: none; }
+[data-appearance='canvas'] .nav-user { width: auto; margin: 0 0 0 8px; flex: none; }
+[data-appearance='canvas'] #lyrics { margin-right: 12px; background: var(--panel); border-radius: var(--radius); }
+[data-appearance='canvas'] .view-head,
+[data-appearance='canvas'] .ly-head,
+[data-appearance='canvas'] .ly-foot,
+[data-appearance='canvas'] .set-section,
+[data-appearance='canvas'] .release-entry { border: 0; }
+[data-appearance='canvas'] .track-filters,
+[data-appearance='canvas'] .wave-now,
+[data-appearance='canvas'] .rm-side,
+[data-appearance='canvas'] .rm-roster,
+[data-appearance='canvas'] .rm-row { border: 0; }
+[data-appearance='canvas'] .wave-now { background: transparent; padding: 8px 0 20px; }
+[data-appearance='canvas'] .tb-sep { background: transparent; }
+[data-appearance='canvas'] .mini-box { border: 0; border-radius: var(--radius); }
+[data-appearance='canvas'] .set-section + .set-section { margin-top: 22px; }

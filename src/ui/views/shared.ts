@@ -75,7 +75,7 @@ export function coverStrip(info: SharedInfo, className: string, artworks: string
   } else if (info.cover.avatar || artworks.length) {
     strip.classList.add('is-mosaic');
     for (const a of info.cover.avatar ? [info.cover.avatar] : artworks.slice(0, 4)) strip.append(h('div', { class: 'sp-art', style: `background-image:url("${a}")` }));
-  }
+  } else strip.append(icon(I.playlist, 32));
   return strip;
 }
 

@@ -15,6 +15,9 @@ import { loadPrefs, prefs, updatePrefs } from './prefs';
 import { QueuePopover } from './queue_popover';
 import { Slider } from './slider';
 import { store } from './store';
+import { loadAppearance } from './appearance';
+import { QualityPicker } from './quality_picker';
+import { initCoverAccent } from './cover_accent';
 
 const POLL_MS = 250;
 const COLLAPSE_AFTER_MS = 700;
@@ -26,6 +29,8 @@ export async function bootMini(): Promise<void> {
   document.body.classList.add('mini');
   const cfg = await api.configGet();
   loadPrefs(cfg.ui);
+  await loadAppearance(cfg.appearance_mode);
+  initCoverAccent();
   new MiniPlayer(document.body);
 }
 
@@ -57,11 +62,14 @@ class MiniPlayer {
   private textValue = h('span', { class: 'mini-time' });
   private textOpacity: Slider;
   private queue = new QueuePopover();
+  private quality = new QualityPicker(open=>{if(open)this.queue.setOpen(false);this.fit();});
   private expanded = false;
   private collapseTimer = 0;
   private poll = 0;
   private karaoke = 0;
   private ticker: Worker | null = null;
+  private fitFrame = 0;
+  private lastHeight = 0;
   private lyrics: Lyrics | null = null;
   private lastLine = '';
 
@@ -70,6 +78,10 @@ class MiniPlayer {
     const next = iconButton(I.next, T('Следующий'));
     const restore = iconButton(I.exitFullscreen, T('Открыть большое окно'));
     const close = iconButton(I.close, T('Закрыть мини-плеер'));
+    const dislike = h('button',{type:'button',class:'btn btn-quiet'},icon(I.dislike),T('Не нравится'));
+    dislike.addEventListener('click',()=>{const t=store.snapshot?.track;if(t)void store.setDisliked(t,true).catch(e=>toast(errorMessage(e),'error'));});
+    const wave = h('button',{type:'button',class:'btn btn-quiet'},icon(I.wave),T('Моя волна'));
+    wave.addEventListener('click',async()=>{wave.disabled=true;try{await api.waveStart();}catch(e){toast(errorMessage(e),'error');}finally{wave.disabled=false;}});
     prev.addEventListener('click', () => void api.prev());
     next.addEventListener('click', () => void api.next());
     this.playBtn.addEventListener('click', () => void api.toggle());
@@ -121,6 +133,7 @@ class MiniPlayer {
       this.fit();
     });
     this.queue.init((open) => {
+      if(open)this.quality.setOpen(false);
       this.queueBtn.classList.toggle('is-on', open);
       this.fit();
     });
@@ -169,6 +182,8 @@ class MiniPlayer {
       ),
       this.opacityRow,
       this.textRow,
+      h('div',{class:'mini-tools'},dislike,wave),
+      this.quality.el,
     );
     // the panel's own ▶ (the clone above only keeps the layout): wire it too
     const panelPlay = this.panel.querySelector('.mini-play') as HTMLButtonElement;
@@ -186,7 +201,7 @@ class MiniPlayer {
     document.body.addEventListener('mouseleave', () => {
       window.clearTimeout(this.collapseTimer);
       this.collapseTimer = window.setTimeout(() => {
-        if (!this.queue.isOpen && !document.querySelector('.slider.is-dragging')) this.setExpanded(false);
+        if (!this.queue.isOpen && !this.quality.isOpen && !document.querySelector('.slider.is-dragging')) this.setExpanded(false);
       }, COLLAPSE_AFTER_MS);
     });
     document.body.addEventListener('mouseenter', () => window.clearTimeout(this.collapseTimer));
@@ -264,8 +279,12 @@ class MiniPlayer {
 
   /** The window as tall as what is shown, so empty space never catches clicks. */
   private fit(): void {
-    requestAnimationFrame(() => {
+    if(this.fitFrame)return;
+    this.fitFrame=requestAnimationFrame(() => {
+      this.fitFrame=0;
       const hgt = Math.ceil(this.box.getBoundingClientRect().height + (this.queue.isOpen ? this.queue.el.getBoundingClientRect().height + 6 : 0)) + 8;
+      if(hgt===this.lastHeight)return;
+      this.lastHeight=hgt;
       void invoke('mini_resize', { height: hgt });
     });
   }

@@ -9,9 +9,13 @@ export class SoundSettingsPanel {
     quality.value=prefs().audioQuality??'stream';quality.addEventListener('change',()=>updatePrefs(p=>p.audioQuality=quality.value as 'stream'|'high'|'lossless'|'best'));newFeature(quality,'quality-modes-v2');
     const start=h('select',{class:'input select','aria-label':T('Запуск треков')},h('option',{value:'instant',text:T('Сразу · поиск качества в фоне')}),h('option',{value:'wait',text:T('Лучшее сначала · ожидать до 20 секунд')}));
     start.value=prefs().qualityStart??'instant';start.addEventListener('change',()=>updatePrefs(p=>{p.qualityStart=start.value as 'instant'|'wait';if(start.value==='wait'&&(!p.audioQuality||p.audioQuality==='stream')){p.audioQuality='best';quality.value='best';}}));newFeature(start,'quality-start-v2');
+    const auto=h('input',{type:'checkbox',checked:prefs().qualityAutoUpgrade===true,'aria-label':T('Автоматически включать лучшее найденное качество')});
+    auto.addEventListener('change',()=>updatePrefs(p=>p.qualityAutoUpgrade=auto.checked));
+    const autoLabel=h('label',{class:'yandex-remember'},auto,h('span',{text:T('Автоматически включать лучшее найденное качество')}));newFeature(autoLabel,'quality-auto-upgrade-v1');
     this.el=h('section',{class:'set-section'},h('h2',{text:T('Качество и воспроизведение')}),
       h('div',{class:'set-row'},h('div',{},h('div',{text:T('Предпочтительное качество')}),h('p',{class:'muted small',text:T('Доступные варианты SC, YX, Audius и Internet Archive появляются в меню HQ. FLAC — формат Lossless: сжатие без потерь. Совпадение записей из разных источников проверяется по аудио.')})),quality),
       h('div',{class:'set-row'},h('div',{},h('div',{text:T('Запуск треков')}),h('p',{class:'muted small',text:T('В режиме «Сразу» запускаем обычный поток и готовим другие варианты в фоне. Мгновенное переключение доступно после подготовки файла.')})),start),
+      h('div',{class:'set-row'},h('div',{},autoLabel,h('p',{class:'muted small',text:T('После сверки записи переключаемся на более качественный подготовленный вариант, сохраняя позицию и паузу. Ручной выбор качества действует до следующего включения автопереключения.')}))),
       h('p',{class:'muted small',text:T('Эквалайзер, пространственные эффекты и звуковые пресеты находятся в эквалайзере плеера.')}));
   }
 }

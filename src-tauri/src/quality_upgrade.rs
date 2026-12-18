@@ -14,9 +14,9 @@ pub struct Ready {pub kind:String,pub quality:Option<Quality>,pub provider:Strin
 pub struct Variant {pub kind:String,pub quality:Option<Quality>,pub provider:String}
 #[derive(Clone,Serialize)]
 pub struct Status {pub track_id:u64,pub version:u64,pub status:String,pub selected:String,pub variants:Vec<Variant>,pub checked:usize}
-struct Entry {track_id:u64,generation:u64,status:String,selected:String,variants:Vec<Ready>,checked:usize}
+struct Entry {track_id:u64,generation:u64,status:String,selected:String,manual:bool,variants:Vec<Ready>,checked:usize}
 #[derive(Default)]
-pub struct Manager {entries:Mutex<VecDeque<Entry>>,next_generation:AtomicU64,next_status:AtomicU64}
+pub struct Manager {entries:Mutex<VecDeque<Entry>>,selection:Mutex<()>,next_generation:AtomicU64,next_status:AtomicU64}
 impl Manager {
     pub fn status(&self,id:u64)->Status {
         let entries=self.entries.lock().unwrap_or_else(|e|e.into_inner());
@@ -39,6 +39,22 @@ impl Manager {
     pub fn source_analysis(&self,id:u64,analysis:fx::Analysis){
         if let Some(source)=self.entries.lock().unwrap_or_else(|e|e.into_inner()).iter_mut().find(|e|e.track_id==id).and_then(|e|e.variants.iter_mut().find(|v|v.kind=="source")){source.analysis=analysis;}
     }
+    fn auto_ready(&self,id:u64)->Option<Ready>{
+        let entries=self.entries.lock().unwrap_or_else(|e|e.into_inner());
+        let entry=entries.iter().find(|e|e.track_id==id&&!e.manual)?;
+        let selected=entry.variants.iter().find(|v|v.kind==entry.selected)?;
+        entry.variants.iter().filter(|v|v.quality.as_ref().is_some_and(|q|crate::quality_match::better(q,selected.quality.as_ref())))
+            .max_by_key(|v|v.quality.as_ref().map(crate::quality_match::rank)).cloned()
+    }
+    pub fn auto_upgrade(&self,app:&tauri::AppHandle,id:u64,rearm:bool){
+        let _selection=self.selection.lock().unwrap_or_else(|e|e.into_inner());
+        if app.state::<AppState>().config.get().ui["qualityAutoUpgrade"]!=true{return;}
+        if rearm{if let Some(e)=self.entries.lock().unwrap_or_else(|e|e.into_inner()).iter_mut().find(|e|e.track_id==id){e.manual=false;}}
+        let Some(ready)=self.auto_ready(id) else{return;};
+        if let Some(player)=app.try_state::<Arc<crate::player::Player>>(){
+            if let Err(error)=player.switch_quality(id,ready){tracing::debug!(track=id,%error,"automatic quality switch deferred");}
+        }
+    }
     pub fn preferred(&self,id:u64,mode:Mode)->Option<Ready> {
         let entries=self.entries.lock().unwrap_or_else(|e|e.into_inner());let e=entries.iter().find(|e|e.track_id==id)?;
         if e.selected!="source" {return e.variants.iter().find(|v|v.kind==e.selected).cloned();}
@@ -60,7 +76,7 @@ impl Manager {
             if data.len()>MAX_FILE {return None;}
             while entries.len()>=3 || entries.iter().flat_map(|e|&e.variants).map(|r|r.data.len()).sum::<usize>()+data.len()>MAX_CACHE {entries.pop_front();}
             let generation=self.next_generation.fetch_add(1,Ordering::Relaxed)+1;
-            entries.push_back(Entry{track_id:track.id,generation,status:"queued".into(),selected:"source".into(),checked:0,
+            entries.push_back(Entry{track_id:track.id,generation,status:"queued".into(),selected:"source".into(),manual:false,checked:0,
                 variants:vec![Ready{kind:"source".into(),quality:crate::audio_quality::inspect(&data),provider:track.origin.as_ref().map(|o|o.reference.provider.key()).unwrap_or("soundcloud").into(),data:data.clone(),analysis}]});
             Some(generation)
     }
@@ -111,7 +127,7 @@ impl Manager {
             if let Some(old)=e.variants.iter().find(|r|r.kind==ready.kind){if !ready.quality.as_ref().is_some_and(|q|crate::quality_match::better(q,old.quality.as_ref())){return;}}
             e.variants.retain(|v|v.kind!=ready.kind);e.variants.push(ready);
         }
-        drop(entries);self.emit(app,id);
+        drop(entries);self.emit(app,id);self.auto_upgrade(app,id,false);
     }
 }
 fn metadata_matches(want:&TrackDto,t:&TrackDto)->bool {
@@ -179,14 +195,15 @@ async fn search(app:&tauri::AppHandle,state:&AppState,want:&TrackDto,reference:A
     if let Some(saved)=crate::library_quality::get(state,want.id).await{if let Some(t)=state.db.track_dto(saved.candidate_id).await?{add!(t,"best");}}
     if !crate::catalog_core::is_external(want.id)&&!crate::local::is_local(want.id){add!(want.clone(),"best");}
     let mut failed=false;let mut searched=false;let mut checked=0;let budget=if background{4}else{MAX_CANDIDATES};
-    for phase in 0..2{
-        if phase==1{
+    // Verify each discovery batch before issuing the broader fallback query.
+    // A slow second query must not delay an already available exact match.
+    for phase in 0..3{
+        if phase>0{
             if !background{let status=state.quality.status(want.id);let providers:HashSet<_>=status.variants.iter().map(|v|v.provider.as_str()).collect();if providers.len()>1&&status.variants.iter().any(|v|v.quality.as_ref().is_some_and(|q|q.lossless)){return Ok(());}}
-            for query in [format!("{} {}",want.artist,want.title),want.title.clone()]{
+            let query=if phase==1{format!("{} {}",want.artist,want.title)}else{want.title.clone()};
                 let sc=state.sc().ok();let sc_available=sc.is_some();let (external,sc_result)=futures::join!(tokio::time::timeout(std::time::Duration::from_secs(18),crate::catalog::search_with_health(state,&query,0)),async{if let Some(sc)=sc{tokio::time::timeout(std::time::Duration::from_secs(8),sc.search_tracks(&query,0)).await.ok().and_then(Result::ok)}else{None}});
                 if let Ok(Ok((tracks,_,partial_failure)))=external{searched=true;failed|=partial_failure;for t in tracks.into_iter().take(100){add!(t,"best");}}else{failed=true;}
                 if let Some((tracks,_))=sc_result{searched=true;let _=state.db.upsert_tracks(tracks.clone()).await;for t in tracks.iter().take(50){add!(TrackDto::from(t),"stream");}}else if sc_available{failed=true;}
-            }
             candidates=fair_order(candidates,|t|provider_of(&t.0).into());
             let sources:Vec<_>=std::iter::once(want.clone()).chain(candidates.iter().map(|(t,_)|t.clone()).filter(|t|source_metadata_matches(want,t))).collect();
             remember_recordings(state,&sources).await?;
@@ -226,8 +243,11 @@ pub fn quality_retry(app:tauri::AppHandle,state:tauri::State<'_,AppState>,player
 }
 #[tauri::command]
 pub fn quality_select(state:tauri::State<'_,AppState>,player:tauri::State<'_,Arc<crate::player::Player>>,track_id:u64,kind:String)->Result<(),crate::error::AppError> {
+    let _selection=state.quality.selection.lock().unwrap_or_else(|e|e.into_inner());
     let ready=state.quality.ready(track_id,&kind).ok_or_else(||crate::error::AppError::Other("Вариант качества ещё не подготовлен".into()))?;
-    player.switch_quality(track_id,ready)
+    player.switch_quality(track_id,ready)?;
+    if let Some(e)=state.quality.entries.lock().unwrap_or_else(|e|e.into_inner()).iter_mut().find(|e|e.track_id==track_id){e.manual=true;}
+    Ok(())
 }
 
 #[cfg(test)]mod tests {
@@ -270,12 +290,23 @@ pub fn quality_select(state:tauri::State<'_,AppState>,player:tauri::State<'_,Arc
     }
     fn ready(kind:&str,lossless:bool,bitrate:u32)->Ready {Ready{kind:kind.into(),quality:Some(Quality{codec:if lossless{"FLAC"}else{"MP3"}.into(),lossless,bitrate_kbps:(!lossless).then_some(bitrate),sample_rate:44100,bit_depth:lossless.then_some(16)}),provider:"audius".into(),data:Arc::new(vec![1]),analysis:fx::Analysis::default()}}
     #[test]fn prepared_variants_respect_preference_and_keep_source_available(){
-        let manager=Manager::default();manager.entries.lock().unwrap().push_back(Entry{track_id:1,generation:0,status:"ready".into(),selected:"source".into(),checked:2,variants:vec![ready("source",false,128),ready("high",false,320),ready("lossless",true,0)]});
+        let manager=Manager::default();manager.entries.lock().unwrap().push_back(Entry{track_id:1,generation:0,status:"ready".into(),selected:"source".into(),manual:false,checked:2,variants:vec![ready("source",false,128),ready("high",false,320),ready("lossless",true,0)]});
         assert!(manager.preferred(1,Mode::Stream).is_none());
         assert_eq!(manager.preferred(1,Mode::Best).unwrap().kind,"lossless");
         assert_eq!(manager.preferred(1,Mode::Lossless).unwrap().kind,"lossless");
         assert_eq!(manager.ready(1,"source").unwrap().quality.unwrap().bitrate_kbps,Some(128));
         assert!(manager.ready(2,"lossless").is_none());assert_eq!(manager.status(2).status,"unavailable");
+    }
+    #[test]fn auto_upgrade_chooses_the_highest_verified_quality_and_never_downgrades(){
+        let manager=Manager::default();manager.entries.lock().unwrap().push_back(Entry{track_id:1,generation:0,status:"ready".into(),selected:"source".into(),manual:false,checked:2,variants:vec![ready("source",false,128),ready("high",false,320),ready("lossless",true,0)]});
+        assert_eq!(manager.auto_ready(1).unwrap().kind,"lossless");
+        manager.entries.lock().unwrap()[0].selected="lossless".into();assert!(manager.auto_ready(1).is_none());
+        assert!(manager.auto_ready(2).is_none());
+    }
+    #[test]fn automatic_arrivals_do_not_override_a_manual_quality_choice(){
+        let manager=Manager::default();manager.entries.lock().unwrap().push_back(Entry{track_id:1,generation:0,status:"ready".into(),selected:"source".into(),manual:true,checked:1,variants:vec![ready("source",false,128),ready("lossless",true,0)]});
+        assert!(manager.auto_ready(1).is_none());manager.entries.lock().unwrap()[0].manual=false;
+        assert_eq!(manager.auto_ready(1).unwrap().kind,"lossless");
     }
 }
 

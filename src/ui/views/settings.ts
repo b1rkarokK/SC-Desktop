@@ -20,6 +20,7 @@ import { SoundSettingsPanel,LyricsRecognitionPanel } from './sound_settings';
 import { YandexPanel } from './yandex_settings';
 import { ReleaseHistoryPanel } from './release_history';
 import { HOTKEY_ACTIONS, hotkeys, recorder, resetCombos, setInGames, setMiniClickSecs } from '../hotkeys';
+import {appearanceControl} from '../appearance';
 
 function toggle(on: boolean, onChange: (v: boolean) => void): HTMLButtonElement {
   const b = h('button', { type: 'button', class: 'toggle', role: 'switch' }, h('span', { class: 'toggle-knob' }));
@@ -379,6 +380,7 @@ export class SettingsView implements View {
       langs.append(b);
     }
     this.themeBox.replaceChildren(
+      group(T('Оформление приложения'),appearanceControl()),
       group(T('Тема'), cards, actions, row(T('Как в системе'), toggle(p.themeSystem, (v) => updatePrefs((x) => (x.themeSystem = v))), T('светлая днём, тёмная/OLED ночью')), row(T('Плотность списков'), (() => {
     const sel = h('select', { class: 'input' }) as HTMLSelectElement;
     for (const [v, label] of [['compact', T('Компактно')], ['normal', T('Обычно')], ['large', T('Крупно')]] as const) {

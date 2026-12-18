@@ -16,6 +16,9 @@ export const EN_PLURAL: Record<string, [string, string]> = {
 import { WAVE_EN } from './wave_i18n_en';
 
 export const EN: Record<string, string> = {
+  'Настроить волну': 'Wave settings',
+  'Режим подбора': 'Recommendation mode',
+  'Подбор': 'Recommendations',
   'Обычный поток · быстрый старт': 'Standard stream · fast start',
   '320 кбит/с и выше · если доступно': '320 kbps or higher · when available',
   'Lossless · FLAC / WAV, если доступно': 'Lossless · FLAC / WAV, when available',
@@ -1370,4 +1373,9 @@ export const EN: Record<string, string> = {
   'Повторить загрузку': 'Retry download',
   'Продолжить загрузку': 'Resume download',
   'Приостановить загрузку': 'Pause download',
+  'Оформление приложения': 'App layout',
+  'Текущий': 'Current',
+  'Единое полотно · бета': 'Unified layout · beta',
+  'Применить и перезапустить': 'Apply and restart',
+  'Режим меняется после перезапуска. Тема, цвета, очередь и позиция трека сохраняются.': 'Restart to change the layout. Your theme, colors, queue and playback position are kept.',
 };

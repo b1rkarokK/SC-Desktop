@@ -23,6 +23,7 @@ export class SearchView implements View {
   private query = '';
   private history: string[] = [];
   private historyEl = h('div', { id: 'search-history', class: 'search-history', role: 'group', 'aria-label': T('История поиска') });
+  private historyRows = h('div', { class: 'search-history-rows' });
   private historyOpen = false;
   private timer = 0;
   private started = false;
@@ -69,7 +70,7 @@ export class SearchView implements View {
     this.input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         this.closeHistory();
-        void this.run(true);
+        void this.run(true, true);
       } else if (e.key === 'Escape') {
         this.closeHistory();
         e.preventDefault();
@@ -93,7 +94,7 @@ export class SearchView implements View {
       () => void this.run(true),
     );
     this.list = new VirtualList<Track>(this.source, trackRowRenderer(), rowHeight());
-    this.list.onRowActivate((i) => api.playTracks(this.source.items, i).catch((e) => toast(errorMessage(e), 'error')));
+    this.list.onRowActivate((i) => {const query=this.query;void api.playTracks(this.source.items, i).then(()=>this.rememberQuery(query)).catch((e) => toast(errorMessage(e), 'error'));});
     const refresh = () => this.list.refresh();
     store.on('player', refresh);
     store.on('quality',()=>{if(this.filters.active)void this.applyFilters(true);else this.list.refresh();});
@@ -124,6 +125,9 @@ export class SearchView implements View {
     );
     this.el.addEventListener('wheel',()=>this.closeHistory(),{capture:true,passive:true});
     this.body.addEventListener('scroll',()=>this.closeHistory(),true);
+    this.filters.el.addEventListener('pointerenter',()=>this.closeHistory());
+    this.body.addEventListener('pointerenter',()=>this.closeHistory());
+    this.historyEl.append(h('div',{class:'search-history-clip'},this.historyRows));
     this.body.append(emptyState(T('Введите название песни или исполнителя.')));
     this.renderHistory();
   }
@@ -150,23 +154,23 @@ export class SearchView implements View {
 
   private openHistory(): void {
     this.historyOpen = this.history.length > 0;
-    this.historyEl.hidden = !this.historyOpen;
+    this.syncHistoryVisibility();
     this.input.setAttribute('aria-expanded', String(this.historyOpen));
   }
 
   private closeHistory(): void {
     this.historyOpen = false;
-    this.historyEl.hidden = true;
+    this.syncHistoryVisibility();
     this.input.setAttribute('aria-expanded', 'false');
   }
 
   private renderHistory(): void {
     if (!this.history.length) this.closeHistory();
-    this.historyEl.hidden = !this.historyOpen;
+    this.syncHistoryVisibility();
     const rows = this.history.map((query) => {
       const use = h('button', { type: 'button', class: 'search-history-query', text: query, title: query, 'aria-label': T('Искать «{0}»', query) });
       use.addEventListener('click', () => {
-        this.input.value = query; this.input.focus({ preventScroll: true }); this.closeHistory(); void this.run(true);
+        this.input.value = query; this.input.focus({ preventScroll: true }); this.closeHistory(); void this.run(true, true);
       });
       const remove = iconButton(I.close, T('Удалить запрос «{0}»', query));
       remove.addEventListener('click', () => {
@@ -179,10 +183,22 @@ export class SearchView implements View {
       });
       return h('div', { class: 'search-history-item' }, use, remove);
     });
-    this.historyEl.replaceChildren(...rows);
+    this.historyRows.replaceChildren(...rows);
   }
 
-  private async run(force = false, remember = true): Promise<void> {
+  private syncHistoryVisibility():void {
+    this.historyEl.classList.toggle('is-open',this.historyOpen);
+    this.historyEl.inert=!this.historyOpen;
+    this.historyEl.setAttribute('aria-hidden',String(!this.historyOpen));
+  }
+
+  private rememberQuery(query:string):void {
+    const q=query.trim();if(!q)return;
+    this.history=[q,...this.history.filter(old=>old.toLowerCase()!==q.toLowerCase())].slice(0,20);
+    this.save();this.renderHistory();
+  }
+
+  private async run(force = false, remember = false): Promise<void> {
     window.clearTimeout(this.timer);
     const q = this.input.value.trim();
     if (q === this.query && !force) return;
@@ -190,7 +206,7 @@ export class SearchView implements View {
     this.started = true;
     this.scroll = 0;
     this.nextOffset = null;
-    if (q && remember) this.history = [q, ...this.history.filter((old) => old.toLowerCase() !== q.toLowerCase())].slice(0, 20);
+    if (remember) this.rememberQuery(q);
     this.save();
     this.renderHistory();
     const seq = ++this.seq;this.filterSeq++;this.rawTracks=[];this.allResults=null;this.moreButton.hidden=true;
@@ -239,7 +255,7 @@ export class SearchView implements View {
     if(tab==='all'){
       const r=this.allResults;if(!r)return;const s=h('div',{class:'view-scroll pad'});
       if(r.users.length)s.append(sectionTitle(T('Артисты')),userChips(r.users.slice(0,3)));
-      if(tracks.length){const all=h('button',{class:'btn btn-quiet',type:'button',text:T('Показать все')});all.addEventListener('click',()=>this.tabs.select('tracks',true));s.append(sectionTitle(T('Треки'),all),staticTrackList(tracks.slice(0,8)));}
+      if(tracks.length){const query=this.query;const all=h('button',{class:'btn btn-quiet',type:'button',text:T('Показать все')});all.addEventListener('click',()=>this.tabs.select('tracks',true));s.append(sectionTitle(T('Треки'),all),staticTrackList(tracks.slice(0,8),()=>this.rememberQuery(query)));}
       if(r.playlists.length)s.append(sectionTitle(T('Плейлисты')),playlistGrid(r.playlists.slice(0,4)));
       if(!tracks.length&&!r.users.length&&!r.playlists.length)s.append(emptyState(T('Ничего не найдено с такими фильтрами.')));
       this.body.replaceChildren(s);this.moreButton.hidden=true;

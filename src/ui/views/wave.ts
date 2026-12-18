@@ -1,7 +1,7 @@
 // «Моя волна»: current track + why it's here, mood, up next, bans.
 import { api, coverUrl, errorMessage, type Mood, type Vibe, type WaveInfo } from '../api';
 import { h, toast } from '../dom';
-import { icon, iconButton, I } from '../icons';
+import { icon, I } from '../icons';
 import { openTrack, openTrackArtist } from '../router';
 import { store } from '../store';
 import { btn, emptyState, sectionTitle, staticTrackList, viewHead, type View } from './common';
@@ -9,6 +9,7 @@ import { prefs, updatePrefs } from '../prefs';
 import { T } from '../i18n';
 import { tr } from '../i18n';
 import { listen } from '@tauri-apps/api/event';
+import { newFeature } from '../new_feature';
 
 const MOODS: [Mood, string][] = [
   ['normal', T('Как обычно')],
@@ -37,11 +38,18 @@ export class WaveView implements View {
   private label = h('div', { class: 'muted small' });
   private title = h('button', { type: 'button', class: 'wave-title link', dir: 'auto' });
   private sub = h('div', { class: 'muted small', dir: 'auto' });
+  private reason = h('div', { class: 'wave-reason muted small' });
   private startBtn = btn(T('Запустить волну'), I.wave, true);
   private dislikeBtn = btn(T('Не нравится'), I.dislike);
   private banBtn = btn(T('Не ставить артиста'), I.banArtist);
-  private moods = h('div', { class: 'chips' });
-  private vibes = h('div', { class: 'chips' });
+  private moods = h('div', { class: 'wave-moods', role: 'group', 'aria-label': T('Режим подбора') });
+  private vibes = h('select', { class: 'input', 'aria-label': T('Настроение') });
+  private settingsBtn = btn(T('Настроить волну'), I.settings);
+  private settingsMenu = h('div', { class: 'wave-settings-menu panel', hidden: true, role: 'dialog', 'aria-label': T('Настроить волну') });
+  private selectionTab = h('button',{type:'button',class:'btn btn-quiet',role:'tab',id:'wave-selection-tab','aria-controls':'wave-selection',text:T('Подбор')});
+  private exclusionsTab = h('button',{type:'button',class:'btn btn-quiet',role:'tab',id:'wave-exclusions-tab','aria-controls':'wave-exclusions',text:T('Не рекомендовать')});
+  private selection = h('div',{role:'tabpanel',id:'wave-selection','aria-labelledby':'wave-selection-tab'});
+  private exclusions = h('div',{role:'tabpanel',id:'wave-exclusions','aria-labelledby':'wave-exclusions-tab',hidden:true});
   private next = h('div');
   private bans = h('div', { class: 'chips' });
   private bansNote = h('div', { class: 'disliked-list' });
@@ -63,7 +71,7 @@ export class WaveView implements View {
 
   /** Language and "nothing heard before": kept in the settings, the next batch of the wave follows them. */
   private filtersRow(): HTMLElement {
-    const lang = h('select', { class: 'input' }) as HTMLSelectElement;
+    const lang = h('select', { class: 'input', 'aria-label': T('Язык песен') }) as HTMLSelectElement;
     for (const [v, label] of [
       ['all', T('Любой язык')],
       ['ru', T('Только на русском')],
@@ -108,39 +116,51 @@ export class WaveView implements View {
         await api.waveSetNoLiked(on);
         await this.refresh();
       } catch (e) {
+        this.renderNoLiked(!on);
         toast(errorMessage(e), 'error');
       }
     });
     const reset = h('button', { type: 'button', class: 'btn btn-quiet', text: T('Сбросить всё') });
     reset.addEventListener('click', () => void this.resetBans());
-
+    this.settingsBtn.classList.add('btn-quiet');
+    newFeature(this.settingsBtn,'wave-settings-menu-v1');
+    this.settingsBtn.setAttribute('aria-expanded','false');
+    this.settingsBtn.setAttribute('aria-haspopup','dialog');
+    this.settingsBtn.setAttribute('aria-controls','wave-settings');
+    this.settingsMenu.id='wave-settings';
+    this.selection.append(sectionTitle(T('Режим подбора')),this.moods,
+      h('label',{class:'wave-vibe-select'},T('Настроение'),this.vibes),this.noLikedRow,this.filtersRow());
+    this.exclusions.append(h('p',{class:'muted small',text:T('Запреты артистов и их отмена передаются связанным устройствам при подключении.')}),
+      sectionTitle(T('Исключённые артисты'),reset),this.bans,sectionTitle(T('Не рекомендовать (треки)')),this.bansNote);
+    this.settingsMenu.append(h('div',{class:'wave-settings-tabs',role:'tablist','aria-label':T('Настроить волну')},this.selectionTab,this.exclusionsTab),this.selection,this.exclusions);
+    this.selectSettingsTab(false);
+    this.selectionTab.addEventListener('click',()=>this.selectSettingsTab(false));
+    this.exclusionsTab.addEventListener('click',()=>this.selectSettingsTab(true));
+    this.settingsMenu.addEventListener('keydown',e=>{if((e.key==='ArrowLeft'||e.key==='ArrowRight'||e.key==='Home'||e.key==='End')&&(e.target===this.selectionTab||e.target===this.exclusionsTab)){
+      e.preventDefault();const exclusions=e.key==='End'||(e.key!=='Home'&&e.target===this.selectionTab);this.selectSettingsTab(exclusions);(exclusions?this.exclusionsTab:this.selectionTab).focus();
+    }});
+    this.settingsBtn.addEventListener('click',()=>{const open=this.settingsMenu.hidden;this.setSettingsOpen(open);if(open){void this.refresh();(this.exclusions.hidden?this.selectionTab:this.exclusionsTab).focus();}});
+    document.addEventListener('pointerdown',e=>{if(!this.settingsMenu.hidden&&!this.settingsMenu.contains(e.target as Node)&&!this.settingsBtn.contains(e.target as Node))this.setSettingsOpen(false);});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!this.settingsMenu.hidden&&this.el.isConnected){e.preventDefault();this.setSettingsOpen(false);this.settingsBtn.focus();}});
+    document.addEventListener('sc:close-popovers',()=>this.setSettingsOpen(false));
+    this.vibes.addEventListener('change',async()=>{this.vibes.disabled=true;try{await api.waveSetVibe(this.vibes.value as Vibe);await this.refresh();}catch(e){this.renderVibes();toast(errorMessage(e),'error');}finally{this.vibes.disabled=false;}});
+    const head=viewHead(T('Моя волна'),this.settingsBtn,this.settingsMenu);head.classList.add('wave-head');
     this.el = h(
       'section',
-      { class: 'view' },
-      viewHead(T('Моя волна')),
+      { class: 'view wave-view' },
+      head,
       h(
         'div',
         { class: 'view-scroll pad' },
         h(
           'div',
-          { class: 'wave-now panel' },
+          { class: 'wave-now' },
           this.coverBox,
-          h('div', { class: 'wave-meta' }, this.label, this.title, this.sub),
+          h('div', { class: 'wave-meta' }, this.label, this.title, this.sub,this.reason),
           h('div', { class: 'wave-actions' }, this.startBtn, this.dislikeBtn, this.banBtn),
         ),
-        sectionTitle(T('Настроение волны')),
-        this.moods,
-        h('div', { class: 'muted small wave-vibe-title', text: T('Настроение') }),
-        this.vibes,
-        this.noLikedRow,
-        this.filtersRow(),
         sectionTitle(T('Далее в волне')),
         this.next,
-        sectionTitle(T('Исключённые артисты'), reset),
-        h('p', { class: 'muted small', text: T('Запреты артистов и их отмена передаются связанным устройствам при подключении.') }),
-        this.bans,
-        sectionTitle(T('Не рекомендовать (треки)')),
-        this.bansNote,
       ),
     );
     store.on('player', () => this.onPlayer());
@@ -151,7 +171,14 @@ export class WaveView implements View {
   }
 
   show(): void {
+    this.setSettingsOpen(false);
     void this.refresh();
+  }
+
+  private setSettingsOpen(open:boolean):void{this.settingsMenu.hidden=!open;this.settingsBtn.setAttribute('aria-expanded',String(open));}
+  private selectSettingsTab(exclusions:boolean):void{
+    this.selection.hidden=exclusions;this.exclusions.hidden=!exclusions;
+    for(const [tab,selected] of [[this.selectionTab,!exclusions],[this.exclusionsTab,exclusions]] as const){tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;}
   }
 
   private onPlayer(): void {
@@ -190,8 +217,9 @@ export class WaveView implements View {
       const artist = h('button', { type: 'button', class: 'link', text: t.artist });
       artist.addEventListener('click', () => void openTrackArtist(t));
       this.sub.append(artist);
-      if (inWave && this.info?.reason) this.sub.append(` · ${tr(this.info.reason)}`);
     }
+    this.reason.textContent=inWave&&this.info?.reason?tr(this.info.reason):'';
+    this.reason.hidden=!this.reason.textContent;
     // the cover cell always stays (empty placeholder without a track) so the
     // text keeps its own column and isn't squeezed into the 96px cover slot
     const src = coverUrl(t?.artwork_url, 't300x300');
@@ -208,7 +236,7 @@ export class WaveView implements View {
     const cur = this.info?.mood ?? 'normal';
     this.moods.replaceChildren(
       ...MOODS.map(([m, label]) => {
-        const b = h('button', { type: 'button', class: `chip-btn${m === cur ? ' is-active' : ''}`, text: label });
+        const b = h('button', { type: 'button', class: `chip-btn${m === cur ? ' is-active' : ''}`, 'aria-pressed':String(m===cur),text: label });
         b.addEventListener('click', async () => {
           try {
             await api.waveSetMood(m);
@@ -224,20 +252,8 @@ export class WaveView implements View {
 
   private renderVibes(): void {
     const cur = this.info?.vibe ?? 'any';
-    this.vibes.replaceChildren(
-      ...VIBES.map(([v, label]) => {
-        const b = h('button', { type: 'button', class: `chip-btn${v === cur ? ' is-active' : ''}`, text: label });
-        b.addEventListener('click', async () => {
-          try {
-            await api.waveSetVibe(v);
-            await this.refresh();
-          } catch (e) {
-            toast(errorMessage(e), 'error');
-          }
-        });
-        return b;
-      }),
-    );
+    if(!this.vibes.options.length)this.vibes.append(...VIBES.map(([value,text])=>h('option',{value,text})));
+    this.vibes.value=cur;
   }
 
   private renderNoLiked(on: boolean): void {
@@ -259,12 +275,12 @@ export class WaveView implements View {
     const list = this.info?.disliked_artists ?? [];
     this.bans.replaceChildren(
       ...list.map((a) => {
-        const rm = iconButton(I.close, T('Вернуть {0}', a.name));
+        const rm = btn(T('Вернуть'),null);rm.classList.add('btn-quiet');rm.setAttribute('aria-label',T('Вернуть {0}',a.name));
         rm.addEventListener('click', async () => {
           await api.waveUndislikeArtist(a.user_id).catch((e) => toast(errorMessage(e), 'error'));
           void this.refresh();
         });
-        return h('div', { class: 'chip' }, h('span', { dir: 'auto', text: a.name }), rm);
+        return h('div', { class: 'wave-excluded-artist' }, h('span', { dir: 'auto', text: a.name }), rm);
       }),
     );
     if (!list.length) this.bans.append(h('span', { class: 'muted small', text: T('Артистов в исключениях нет.') }));

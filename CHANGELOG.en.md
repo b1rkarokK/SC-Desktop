@@ -3,6 +3,16 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.9] - 2026-12-18
+
+- Wave: redesigned the queue page. Recommendation settings and artist/track exclusions now live in a compact menu; fixed excessive blank space
+- Appearance: added the "Unified canvas · beta" mode with visible tab labels. Switching modes preserves state and restarts the app
+- Mini player: added quality selection, dislike, and a shortcut to Wave; the quality menu fits without unnecessary resize work
+- Quality: optional automatic switching to a found and verified better recording. A manual quality choice is preserved
+- Search: history saves completed queries and smoothly closes on scroll or when moving to filters
+- Startup: coalesced repeated open requests and fixed a race when the main window starts early
+- Interface: removed extra dividers, refreshed shared playlists, and restyled the add-room button
+
 ## [1.5.8] - 2026-12-14
 
 - Added an Internet relay outside Cloudflare, reconnect deadlines and automatic endpoint switching; LAN is a fallback

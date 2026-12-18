@@ -25,12 +25,14 @@ import { initRoomEvents } from './ui/views/rooms';
 import { currentLang, T } from './ui/i18n';
 import { playbackErrors } from './ui/playback_error';
 import {updateSourceGroups} from './ui/search_groups';
+import {loadAppearance} from './ui/appearance';
 
 const $ = (id: string) => document.getElementById(id)!;
 
 async function boot(): Promise<void> {
   const cfg = await api.configGet();
   loadPrefs(cfg.ui);
+  await loadAppearance(cfg.appearance_mode);
   // the core shows a few texts itself (tray, Discord): tell it the language
   if (prefs().lang !== currentLang()) updatePrefs((p) => (p.lang = currentLang()));
 

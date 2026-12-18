@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -10,6 +10,25 @@ use crate::{models::TrackDto, player::Player};
 
 const TRAY_ID: &str = "main";
 const MAIN: &str = "main";
+static OPENING: OpenGate = OpenGate(AtomicBool::new(false));
+static INITIALIZED:AtomicBool=AtomicBool::new(false);
+static SHOW_PENDING:AtomicBool=AtomicBool::new(false);
+
+pub fn ready(app:&AppHandle){
+    INITIALIZED.store(true,Ordering::Release);
+    if SHOW_PENDING.swap(false,Ordering::AcqRel){show_main(app);}
+}
+
+struct OpenGate(AtomicBool);
+struct OpenPermit<'a>(&'a OpenGate);
+impl OpenGate {
+    fn begin(&self)->Option<OpenPermit<'_>> {
+        self.0.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).ok().map(|_|OpenPermit(self))
+    }
+}
+impl Drop for OpenPermit<'_> {
+    fn drop(&mut self){self.0.0.store(false,Ordering::Release);}
+}
 
 fn build_menu(app: &AppHandle, update: Option<&MenuItem<tauri::Wry>>) -> tauri::Result<Menu<tauri::Wry>> {
     use crate::lang::pick;
@@ -106,6 +125,22 @@ pub fn set_now_playing(app: &AppHandle, track: Option<&TrackDto>, playing: bool)
 /// Creates the main window on demand (from tauri.conf.json, where it has
 /// `create: false`) and brings it to front.
 pub fn show_main(app: &AppHandle) {
+    SHOW_PENDING.store(true,Ordering::Release);
+    // A second launch may arrive before setup has prepared the profile and state.
+    if !INITIALIZED.load(Ordering::Acquire){return;}
+    let Some(permit)=OPENING.begin() else { return };
+    SHOW_PENDING.store(false,Ordering::Release);
+    let app=app.clone();
+    // WebView2 creation may pump native messages. Never create it inside a
+    // synchronous tray/WM_COPYDATA callback, and never enter creation twice.
+    tauri::async_runtime::spawn_blocking(move||{
+        let _permit=permit;
+        tracing::debug!("main window opening");
+        show_main_inner(&app);
+    });
+}
+
+fn show_main_inner(app: &AppHandle) {
     let window = match app.get_webview_window(MAIN) {
         Some(w) => w,
         None => {
@@ -126,6 +161,7 @@ pub fn show_main(app: &AppHandle) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
+    tracing::debug!("main window shown");
 }
 
 /// Tray mode: the window — and every WebView2 process with it — is destroyed,
@@ -147,5 +183,21 @@ fn toggle_main(app: &AppHandle) {
         hide_main(app);
     } else {
         show_main(app);
+    }
+}
+
+#[cfg(test)]mod opening_tests {
+    use super::*;
+    #[test]fn repeated_launches_coalesce_until_window_creation_finishes(){
+        let gate=Arc::new(OpenGate(AtomicBool::new(false)));
+        let permit=gate.begin().unwrap();
+        let others:Vec<_>=(0..8).map(|_|{let gate=gate.clone();std::thread::spawn(move||assert!(gate.begin().is_none()))}).collect();
+        for task in others{task.join().unwrap();}
+        drop(permit);assert!(gate.begin().is_some());
+    }
+    #[test]fn failed_window_creation_does_not_block_the_next_open(){
+        let gate=OpenGate(AtomicBool::new(false));
+        let result=std::panic::catch_unwind(||{let _permit=gate.begin().unwrap();panic!("synthetic creation failure");});
+        assert!(result.is_err());assert!(gate.begin().is_some());
     }
 }

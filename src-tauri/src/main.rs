@@ -77,6 +77,7 @@ mod secrets;
 mod state;
 mod stats;
 mod tray;
+mod appearance;
 mod updater;
 mod import;
 mod lang;
@@ -143,9 +144,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             deeplink::register();
-            if let Some(url) = deeplink::from_args(std::env::args()) {
-                deeplink::handle(&handle, url);
-            }
+            let initial_link=deeplink::from_args(std::env::args());
             app.manage(sync::service::Rooms::default());
             app.manage(sync::shared::SharedPlaylists::default());
             app.manage(sync::friends::Friends::default());
@@ -155,7 +154,9 @@ fn main() {
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 
             let state = state::AppState::init(&handle)?;
-            let start_hidden = state.config.get().start_minimized && std::env::args().any(|a| a == MINIMIZED_FLAG);
+            let reopen=state.config.get().appearance_reopen;
+            if reopen {if let Err(error)=state.config.update(|c|c.appearance_reopen=false){tracing::warn!(%error,"appearance reopen flag not cleared");}}
+            let start_hidden = !reopen && state.config.get().start_minimized && std::env::args().any(|a| a == MINIMIZED_FLAG);
             app.manage(state);
             app.manage(audio_session_group::start(format!("{}:{}",app.config().identifier,secrets::profile().unwrap_or_default()),app.config().product_name.clone().unwrap_or_else(||"SC Desk".into())));
             // the browser's cache asked to be cleared: now, before any window holds it
@@ -267,9 +268,11 @@ fn main() {
                 });
             }
             // the window is created hidden (tauri.conf.json) to avoid a flash on autostart
+            tray::ready(&handle);
             if !start_hidden {
                 tray::show_main(&handle);
             }
+            if let Some(url)=initial_link{deeplink::handle(&handle,url);}
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -281,6 +284,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            appearance::appearance_change,
             commands::auth_status,
             commands::auth_verify,
             commands::auth_save,

@@ -130,6 +130,9 @@ pub struct AppConfig {
     pub autostart_initialized: bool,
     /// Backend-owned login preference. None migrates the legacy UI flag once.
     pub yandex_remember: Option<bool>,
+    /// Kept outside UI snapshots so a delayed preferences save cannot undo a mode change.
+    pub appearance_mode: String,
+    pub appearance_reopen: bool,
     /// Frontend-owned preferences (theme, panels, fullscreen view…), stored verbatim.
     pub ui: serde_json::Value,
 }
@@ -162,6 +165,8 @@ impl Default for AppConfig {
             stats_day: String::new(),
             autostart_initialized: false,
             yandex_remember: None,
+            appearance_mode: "classic".into(),
+            appearance_reopen: false,
             ui:serde_json::Value::Object(Default::default()),
         }
     }

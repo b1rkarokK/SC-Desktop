@@ -1944,7 +1944,9 @@ pub fn config_set_ui(app: AppHandle, state: State<'_, AppState>, ui: serde_json:
     let lang_changed = crate::lang::set_from_ui(&ui);
     crate::net::bypass::set_mode_from_ui(&ui);
     let quality_changed=crate::audio_quality::Mode::from_ui(&state.config.get().ui)!=crate::audio_quality::Mode::from_ui(&ui);
+    let enable_auto=ui["qualityAutoUpgrade"]==true&&state.config.get().ui["qualityAutoUpgrade"]!=true;
     state.config.update(|c| c.ui = ui)?;
+    if enable_auto {if let Some(player)=app.try_state::<Arc<Player>>() {if let Some(track)=player.current(){state.quality.auto_upgrade(&app,track.id,true);}}}
     if quality_changed {if let Some(player)=app.try_state::<Arc<Player>>() {player.clear_audio_prefetch();}}
     if lang_changed {
         crate::tray::refresh_menu(&app);

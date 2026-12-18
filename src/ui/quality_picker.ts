@@ -15,6 +15,7 @@ function describe(q:Track['quality']):string {
   return q.lossless?`${q.codec} · ${q.sample_rate/1000} ${T('кГц')}${q.bit_depth?` / ${q.bit_depth} ${T('бит')}`:''}`:`${q.codec}${q.bitrate_kbps?` · ${q.bitrate_kbps} ${T('кбит/с')}`:''}`;
 }
 export class QualityPicker {
+  get isOpen():boolean{return !this.panel.hidden;}
   readonly el=h('div',{class:'quality-picker'});
   private button=h('button',{type:'button',class:'quality-toggle','aria-label':T('Качество трека'),'aria-expanded':'false',text:'HQ'});
   private panel=h('div',{class:'quality-pop panel',hidden:true,role:'dialog','aria-label':T('Качество трека')});
@@ -23,9 +24,9 @@ export class QualityPicker {
   private epoch=0;
   private qualityKey='';
   private currentQualityKey(){const q=store.snapshot?.track?.quality;return q?`${q.codec}|${q.lossless}|${q.sample_rate}|${q.bit_depth??0}|${q.bitrate_kbps??0}`:'';}
-  constructor(){
+  constructor(private onToggle?:(open:boolean)=>void){
     this.el.append(this.button,this.panel);newFeature(this.button,'track-quality-v2');
-    this.button.addEventListener('click',()=>{this.panel.hidden=!this.panel.hidden;this.button.setAttribute('aria-expanded',String(!this.panel.hidden));if(!this.panel.hidden)void this.refresh();});
+    this.button.addEventListener('click',()=>this.setOpen(!this.isOpen));
     document.addEventListener('pointerdown',e=>{if(!this.el.contains(e.target as Node))this.close();});
     document.addEventListener('keydown',e=>{if(e.key==='Escape')this.close();});
     document.addEventListener('sc:close-popovers',()=>this.close());
@@ -37,7 +38,8 @@ export class QualityPicker {
     void listen<QualityStatus>('player:quality',e=>{this.accept(e.payload);});
     this.id=store.currentId()??0;void this.refresh();this.render();
   }
-  private close(){this.panel.hidden=true;this.button.setAttribute('aria-expanded','false');}
+  setOpen(open:boolean){if(open===this.isOpen)return;this.panel.hidden=!open;this.button.setAttribute('aria-expanded',String(open));this.onToggle?.(open);if(open)void this.refresh();}
+  private close(){this.setOpen(false);}
   private accept(s:QualityStatus){if(acceptsQualityStatus(this.state,s,this.id)){this.state=s;this.render();}}
   private async refresh(){
     const id=this.id,epoch=this.epoch;
