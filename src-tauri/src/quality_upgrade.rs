@@ -6,8 +6,18 @@ use crate::{audio_quality::{Mode,Quality},models::TrackDto,player::fx,state::App
 
 const MAX_FILE:usize=128*1024*1024;
 const MAX_CACHE:usize=192*1024*1024;
-const MAX_CANDIDATES:usize=24;
 static SEARCH:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+async fn wait_quality_idle(app:&tauri::AppHandle,state:&AppState,id:u64,generation:u64)->crate::error::AppResult<()> {
+    loop {
+        if app.state::<Arc<crate::player::Player>>().current().map(|t|t.id)!=Some(id)||!state.quality.is_search(id,generation){
+            return Err(crate::error::AppError::NotFound);
+        }
+        if crate::background_work::available(){return Ok(());}
+        // Keep the search queued for as long as the PC is busy. This is async,
+        // so it consumes no worker thread while waiting for an idle interval.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
 #[derive(Clone)]
 pub struct Ready {pub kind:String,pub quality:Option<Quality>,pub provider:String,pub data:Arc<Vec<u8>>,pub analysis:fx::Analysis}
 #[derive(Clone,Serialize)]
@@ -82,6 +92,7 @@ impl Manager {
     }
     fn is_search(&self,id:u64,generation:u64)->bool{self.entries.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|e|e.track_id==id&&e.generation==generation)}
     fn start_search(&self,app:tauri::AppHandle,track:TrackDto,data:Arc<Vec<u8>>,analysis:fx::Analysis,retry:bool) {
+        if app.state::<AppState>().config.get().ui["qualitySearchEnabled"]==false{return;}
         let generation=self.begin(&track,data,analysis,retry);
         self.emit(&app,track.id);
         let Some(generation)=generation else{return;};
@@ -100,12 +111,12 @@ impl Manager {
             let monitor=async {loop{tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 if app.state::<Arc<crate::player::Player>>().current().map(|t|t.id)!=Some(track.id)||!state.quality.is_search(track.id,generation){break;}
             }};
-            let result=tokio::select!{
-                result=tokio::time::timeout(std::time::Duration::from_secs(60),work)=>result,
-                _=monitor=>Ok(Err(crate::error::AppError::Other("Поиск отменён".into())))
+            let result:crate::error::AppResult<()> = tokio::select!{
+                result=work=>result,
+                _=monitor=>Err(crate::error::AppError::Other("Поиск отменён".into()))
             };
             let status=state.quality.status(track.id);
-            let final_status=if status.variants.len()>1 {"ready"}else{match result {Ok(Ok(()))=>"none",_=>"error"}};
+            let final_status=if status.variants.len()>1 {"ready"}else{match result {Ok(())=>"none",_=>"error"}};
             state.quality.set_status(&app,track.id,generation,final_status);
         });
     }
@@ -171,6 +182,7 @@ async fn prepare_candidate(app:&tauri::AppHandle,state:&AppState,want:&TrackDto,
     if bytes.len()>MAX_FILE{return Ok(false);}let Some(quality)=crate::audio_quality::inspect(&bytes)else{return Ok(false);};
     if background&&(!Mode::High.satisfied(Some(&quality))||!crate::quality_match::better(&quality,base)){return Ok(false);}
     if !background&&candidate.id==want.id&&base==Some(&quality){return Ok(false);}
+    wait_quality_idle(app,state,want.id,generation).await?;
     let fingerprint=reference.to_vec();let data=Arc::new(bytes);let probe=data.clone();
     let checked=tauri::async_runtime::spawn_blocking(move||{let _budget=crate::background_work::wait()?;let _priority=crate::background_work::LowPriority::new();let valid=crate::fingerprint::compute(&probe).is_some_and(|fp|crate::quality_match::timeline_match(&fingerprint,&fp));Some(valid.then(||fx::analyse(&probe)))}).await.ok().flatten()
         .ok_or_else(||crate::error::AppError::Other("Сверка записи отложена из-за нагрузки".into()))?;
@@ -184,6 +196,7 @@ async fn prepare_candidate(app:&tauri::AppHandle,state:&AppState,want:&TrackDto,
 async fn search(app:&tauri::AppHandle,state:&AppState,want:&TrackDto,reference:Arc<Vec<u8>>,background:bool,generation:u64)->crate::error::AppResult<()> {
     if !(35_000..=900_000).contains(&want.duration_ms){return Ok(());}
     let base_quality=crate::audio_quality::inspect(&reference);if background&&base_quality.as_ref().is_some_and(|q|q.lossless){return Ok(());}
+    wait_quality_idle(app,state,want.id,generation).await?;
     let ref_audio=reference.clone();let ref_fp=tauri::async_runtime::spawn_blocking(move||{let _budget=crate::background_work::wait()?;let _priority=crate::background_work::LowPriority::new();crate::fingerprint::compute(&ref_audio)}).await.ok().flatten();
     let Some(ref_fp)=ref_fp else{return Err(crate::error::AppError::Other("Анализ записи отложен или недоступен".into()));};
     let mut candidates:Vec<(TrackDto,String)>=Vec::new();let mut seen=HashSet::new();
@@ -194,7 +207,7 @@ async fn search(app:&tauri::AppHandle,state:&AppState,want:&TrackDto,reference:A
     if yandex{add!(want.clone(),"best");}
     if let Some(saved)=crate::library_quality::get(state,want.id).await{if let Some(t)=state.db.track_dto(saved.candidate_id).await?{add!(t,"best");}}
     if !crate::catalog_core::is_external(want.id)&&!crate::local::is_local(want.id){add!(want.clone(),"best");}
-    let mut failed=false;let mut searched=false;let mut checked=0;let budget=if background{4}else{MAX_CANDIDATES};
+    let mut failed=false;let mut searched=false;let mut checked=0;
     // Verify each discovery batch before issuing the broader fallback query.
     // A slow second query must not delay an already available exact match.
     for phase in 0..3{
@@ -202,19 +215,18 @@ async fn search(app:&tauri::AppHandle,state:&AppState,want:&TrackDto,reference:A
             if !background{let status=state.quality.status(want.id);let providers:HashSet<_>=status.variants.iter().map(|v|v.provider.as_str()).collect();if providers.len()>1&&status.variants.iter().any(|v|v.quality.as_ref().is_some_and(|q|q.lossless)){return Ok(());}}
             let query=if phase==1{format!("{} {}",want.artist,want.title)}else{want.title.clone()};
                 let sc=state.sc().ok();let sc_available=sc.is_some();let (external,sc_result)=futures::join!(tokio::time::timeout(std::time::Duration::from_secs(18),crate::catalog::search_with_health(state,&query,0)),async{if let Some(sc)=sc{tokio::time::timeout(std::time::Duration::from_secs(8),sc.search_tracks(&query,0)).await.ok().and_then(Result::ok)}else{None}});
-                if let Ok(Ok((tracks,_,partial_failure)))=external{searched=true;failed|=partial_failure;for t in tracks.into_iter().take(100){add!(t,"best");}}else{failed=true;}
-                if let Some((tracks,_))=sc_result{searched=true;let _=state.db.upsert_tracks(tracks.clone()).await;for t in tracks.iter().take(50){add!(TrackDto::from(t),"stream");}}else if sc_available{failed=true;}
+                if let Ok(Ok((tracks,_,partial_failure)))=external{searched=true;failed|=partial_failure;for t in tracks.into_iter().take(40){add!(t,"best");}}else{failed=true;}
+                if let Some((tracks,_))=sc_result{searched=true;let bounded:Vec<_>=tracks.into_iter().take(25).collect();let _=state.db.upsert_tracks(bounded.clone()).await;for t in bounded{add!(TrackDto::from(&t),"stream");}}else if sc_available{failed=true;}
             candidates=fair_order(candidates,|t|provider_of(&t.0).into());
             let sources:Vec<_>=std::iter::once(want.clone()).chain(candidates.iter().map(|(t,_)|t.clone()).filter(|t|source_metadata_matches(want,t))).collect();
             remember_recordings(state,&sources).await?;
             let _=app.emit("recording:sources",vec![sources]);
         }
         for (candidate,mode) in std::mem::take(&mut candidates){
-            if checked>=budget{break;}checked+=1;
+            checked+=1;
             if background{if !crate::library_quality::can_scan(app){return Err(crate::error::AppError::Other("Проверка отложена".into()));}}else if !state.quality.is_search(want.id,generation){return Ok(());}
             match prepare_candidate(app,state,want,&ref_fp,base_quality.as_ref(),candidate,mode,background,generation).await{Ok(true) if background=>return Ok(()),Err(e)=>failed|=!e.is_track_specific(),_=>{}}
         }
-        if checked>=budget{break;}
     }
     search_outcome(searched,failed,checked)
 }

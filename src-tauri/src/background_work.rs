@@ -20,7 +20,10 @@ pub fn available()->bool{
         if GetSystemTimes(&mut idle,&mut kernel,&mut user)==0{return false;}
         let value=|v:FILETIME|(u64::from(v.dwHighDateTime)<<32)|u64::from(v.dwLowDateTime);
         let current=(value(idle),value(kernel)+value(user));let mut previous=PREVIOUS.lock().unwrap_or_else(|e|e.into_inner());
-        let allowed=previous.map_or(false,|old|{let total=current.1.saturating_sub(old.1);total>0&&current.0.saturating_sub(old.0) as f64/total as f64>0.65});
+        // Background analysis should only run when the machine is truly idle.
+        // 85% idle caps this work to quiet periods instead of competing with
+        // foreground apps on mid-range PCs.
+        let allowed=previous.map_or(false,|old|{let total=current.1.saturating_sub(old.1);total>0&&current.0.saturating_sub(old.0) as f64/total as f64>0.85});
         *previous=Some(current);allowed
     }
     #[cfg(not(windows))] {true}

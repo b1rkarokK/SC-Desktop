@@ -12,9 +12,13 @@ export class SoundSettingsPanel {
     const auto=h('input',{type:'checkbox',checked:prefs().qualityAutoUpgrade===true,'aria-label':T('Автоматически включать лучшее найденное качество')});
     auto.addEventListener('change',()=>updatePrefs(p=>p.qualityAutoUpgrade=auto.checked));
     const autoLabel=h('label',{class:'yandex-remember'},auto,h('span',{text:T('Автоматически включать лучшее найденное качество')}));newFeature(autoLabel,'quality-auto-upgrade-v1');
+    const searchOther=h('input',{type:'checkbox',checked:prefs().qualitySearchEnabled!==false,'aria-label':T('Искать качество в других источниках')});
+    searchOther.addEventListener('change',()=>updatePrefs(p=>p.qualitySearchEnabled=searchOther.checked));
+    const searchOtherLabel=h('label',{class:'yandex-remember'},searchOther,h('span',{text:T('Искать качество в других источниках')}));
     this.el=h('section',{class:'set-section'},h('h2',{text:T('Качество и воспроизведение')}),
       h('div',{class:'set-row'},h('div',{},h('div',{text:T('Предпочтительное качество')}),h('p',{class:'muted small',text:T('Доступные варианты SC, YX, Audius и Internet Archive появляются в меню HQ. FLAC — формат Lossless: сжатие без потерь. Совпадение записей из разных источников проверяется по аудио.')})),quality),
       h('div',{class:'set-row'},h('div',{},h('div',{text:T('Запуск треков')}),h('p',{class:'muted small',text:T('В режиме «Сразу» запускаем обычный поток и готовим другие варианты в фоне. Мгновенное переключение доступно после подготовки файла.')})),start),
+      h('div',{class:'set-row'},h('div',{},searchOtherLabel,h('p',{class:'muted small',text:T('Отключите, чтобы искать и сверять варианты только в исходном источнике. Это также полностью остановит фоновый поиск HQ.')}))),
       h('div',{class:'set-row'},h('div',{},autoLabel,h('p',{class:'muted small',text:T('После сверки записи переключаемся на более качественный подготовленный вариант, сохраняя позицию и паузу. Ручной выбор качества действует до следующего включения автопереключения.')}))),
       h('p',{class:'muted small',text:T('Эквалайзер, пространственные эффекты и звуковые пресеты находятся в эквалайзере плеера.')}));
   }

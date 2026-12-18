@@ -43,6 +43,7 @@ export interface UiPrefs {
   audioQuality?: 'stream' | 'high' | 'lossless' | 'best';
   qualityStart?: 'instant' | 'wait';
   qualityAutoUpgrade?: boolean;
+  qualitySearchEnabled?: boolean;
   seenFeatures?: string[];
   lyricsHearModel?: 'base' | 'small';
   lyricsWordAlign?:boolean;

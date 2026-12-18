@@ -3,6 +3,12 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.11] - 2026-12-19
+
+- HQ: checks all discovered alternatives sequentially and waits for low system load before expensive audio analysis
+- Sound: added a setting to completely disable quality searches across other sources
+- Quality search limits processed result volume and runs at low priority
+
 ## [1.5.10] - 2026-12-19
 
 - Network: if the built-in bypass fails in Auto mode, retry through the Windows system route so an installed system filter can handle the request
