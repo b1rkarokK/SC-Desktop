@@ -223,7 +223,7 @@ impl HttpClient {
             if matches!(profile,Profile::Media|Profile::PublicMedia) {
                 req = req.timeout(Duration::from_secs(180));
             }
-            let via_bypass = self.proxy.is_none() && super::bypass::is_on() && url::Url::parse(url).ok().is_some_and(|u|u.host_str().is_some_and(super::bypass::is_soundcloud));
+            let via_bypass = self.proxy.is_none() && super::bypass::uses_local_proxy(url);
             let probe = self.proxy.is_none() && matches!(method, Method::GET | Method::HEAD) && super::bypass::direct_probe_needed(url);
             let safe_read=matches!(method,Method::GET|Method::HEAD);
             let bypass_headers=via_bypass&&url::Url::parse(url).ok().is_some_and(|u|u.host_str().is_some_and(super::bypass::is_soundcloud));
@@ -233,6 +233,10 @@ impl HttpClient {
                     Ok(response) => response,
                     Err(_) => {
                         if !probe {
+                            if via_bypass && super::bypass::fallback_to_system(url) {
+                                tracing::warn!(host=host_of(url), "built-in route timed out; retrying via the system network route");
+                                continue;
+                            }
                             if via_bypass {super::bypass::transport_failed(url);}
                             if attempt>=MAX_RETRIES {return Err(cut_off(url,AppError::Network(format!("Сервер {} не прислал ответ за {seconds} секунд",host_of(url)))));}
                             let wait=backoff(attempt);
@@ -271,6 +275,7 @@ impl HttpClient {
                 }
                 // SoundCloud broke off right at the connection: in «Авто» the bypass turns on, asked again at once
                 Err(e) if self.proxy.is_none() && (e.is_connect() || e.is_timeout()) && super::bypass::on_failure(url) => continue,
+                Err(e) if self.proxy.is_none() && via_bypass && is_transient(&e) && super::bypass::fallback_to_system(url) => continue,
                 Err(e) if is_transient(&e) && attempt < MAX_RETRIES => {
                     let wait = backoff(attempt);
                     tracing::warn!(error = %e.without_url(), attempt, wait_ms = wait.as_millis() as u64, host = host_of(url), "network retry");
@@ -382,7 +387,7 @@ impl HttpClient {
         let mut stalled = 0u32;
         loop {
             let before = data.len();
-            let via_bypass = self.proxy.is_none() && super::bypass::is_on();
+            let via_bypass = self.proxy.is_none() && super::bypass::uses_local_proxy(url);
             let range = format!("bytes={}-", data.len());
             let extra: &[(&'static str, &str)] = if data.is_empty() { &[] } else { &[("range", range.as_str())] };
             let mut resp = self.request_with(Method::GET, url, profile, auth, extra).await?;
@@ -419,6 +424,10 @@ impl HttpClient {
             tracing::warn!(error = %e, host = host_of(url), have = data.len(), breaks, "body cut off, resuming");
             // A filter may allow the handshake and cut the audio body instead.
             if self.proxy.is_none() {
+                if via_bypass && super::bypass::fallback_to_system(url) {
+                    tracing::warn!(host=host_of(url), have=data.len(), "audio body failed through built-in bypass; resuming via the system network route");
+                    continue;
+                }
                 if via_bypass { super::bypass::transport_failed(resp.url().as_str()); }
                 super::bypass::on_failure(url);
             }
@@ -572,7 +581,7 @@ mod tests {
 /// A failed greeting alone cannot distinguish an IP block from a timeout or a TLS error.
 fn cut_off(url: &str, e: AppError) -> AppError {
     let sc = url::Url::parse(url).ok().and_then(|u| u.host_str().map(super::bypass::is_soundcloud)).unwrap_or(false);
-    if sc && super::bypass::is_on() {
+    if sc && super::bypass::uses_local_proxy(url) {
         AppError::Network(format!("Не удалось соединиться с {} через встроенный обход. Повторите попытку; если сбой повторяется, откройте Настройки → Сеть. Причина: {e}",host_of(url)))
     } else {
         e

@@ -3,6 +3,12 @@
 English twin of `CHANGELOG.md`: same versions, same headings `## [x.y.z] - date`.
 The release notes carry both; the "Update available" window shows the app's language.
 
+## [1.5.10] - 2026-12-19
+
+- Network: if the built-in bypass fails in Auto mode, retry through the Windows system route so an installed system filter can handle the request
+- Zapret: added a button to find the installation folder and add SoundCloud domains to `list-general-user.txt`, preserving a backup of the original list
+- Network settings now clarify bypass limits for regional and IP-based blocks
+
 ## [1.5.9] - 2026-12-18
 
 - Wave: redesigned the queue page. Recommendation settings and artist/track exclusions now live in a compact menu; fixed excessive blank space

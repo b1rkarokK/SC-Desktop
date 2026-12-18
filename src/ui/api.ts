@@ -71,6 +71,13 @@ export interface HistoryItem {
 export type RepeatMode = 'off' | 'all' | 'one';
 export type QueueSource = 'list' | 'likes' | 'wave';
 export type NetMode = 'direct' | 'proxy';
+export interface ZapretSyncReport {
+  installations: number;
+  files_updated: number;
+  domains_added: number;
+  domains_already_present: number;
+  backups: string[];
+}
 export type Mood = 'normal' | 'fresh' | 'familiar';
 export type Vibe = 'any' | 'calm' | 'energetic' | 'sad' | 'happy' | 'aggressive' | 'romantic' | 'party' | 'focus' | 'night';
 
@@ -595,6 +602,7 @@ export const api = {
   configSetNetwork: (netMode: NetMode, proxy: string | null, chromeVersion: number) =>
     invoke<AppConfig>('config_set_network', { netMode, proxy, chromeVersion }),
   netCheck: (netMode: NetMode, proxy: string | null) => invoke<NetCheck>('net_check', { netMode, proxy }),
+  zapretSync: () => invoke<ZapretSyncReport>('zapret_sync'),
   configSetUi: (ui: Record<string, unknown>) => invoke<void>('config_set_ui', { ui }),
   miniOpen: () => invoke<void>('mini_open'),
   hotkeysApply: (hotkeys: unknown) => invoke<void>('hotkeys_apply', { hotkeys }),

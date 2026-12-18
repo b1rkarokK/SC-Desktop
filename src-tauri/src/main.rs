@@ -427,6 +427,7 @@ fn main() {
             commands::config_get,
             commands::config_set_network,
             commands::net_check,
+            commands::zapret_sync,
             commands::config_set_ui,
             commands::main_window_close,
             commands::hotkeys_apply,

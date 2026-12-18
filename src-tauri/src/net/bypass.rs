@@ -17,7 +17,7 @@
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering},
-    OnceLock,
+    OnceLock, Mutex,
 };
 
 use tokio::{
@@ -36,6 +36,46 @@ static PORT: AtomicU16 = AtomicU16::new(0);
 /// connections cut so far (the log and the live test)
 static SERVED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static STARTED: OnceLock<()> = OnceLock::new();
+/// After the built-in fragmentation fails, let the ordinary Windows route
+/// handle this host for a while. This lets a system-wide filter (for example,
+/// a user-installed Zapret profile) take over without stacking both methods.
+static SYSTEM_FALLBACK: OnceLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> = OnceLock::new();
+
+fn system_fallback_active(host: &str) -> bool {
+    let map = SYSTEM_FALLBACK.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|p| p.into_inner());
+    map.retain(|_, until| *until > std::time::Instant::now());
+    map.contains_key(host)
+}
+
+/// The built-in route failed; try the normal OS route instead. A system-wide
+/// DPI filter still sees that traffic, while the app's local SNI proxy is out
+/// of the way. We only do this in Auto, never when the user explicitly forces
+/// the built-in mode or has selected a separate proxy/VPN.
+pub fn fallback_to_system(url: &str) -> bool {
+    if MODE.load(Ordering::Relaxed) != AUTO || super::vpn::port() != 0 {
+        return false;
+    }
+    let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).filter(|h| is_soundcloud(h)) else {
+        return false;
+    };
+    let map = SYSTEM_FALLBACK.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|p| p.into_inner());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let changed = map.get(&host).map_or(true, |old| *old <= std::time::Instant::now());
+    map.insert(host.clone(), until);
+    if changed {
+        tracing::warn!(%host, "built-in bypass failed; retrying through the system network route");
+    }
+    changed
+}
+
+/// True when this request is actually routed through SC Desk's local bypass.
+pub fn uses_local_proxy(url: &str) -> bool {
+    if !is_on() { return false; }
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|host| is_soundcloud(&host) && !system_fallback_active(&host.to_ascii_lowercase()))
+}
 
 /// SoundCloud's own hosts: the site, the API, pictures and the audio.
 pub fn is_soundcloud(host: &str) -> bool {
@@ -73,7 +113,7 @@ fn active() -> bool {
 
 /// SoundCloud's address is asked over HTTPS (doh.rs) while the bypass is on: a blocking provider's DNS lies too.
 pub fn doh_wanted(host: &str) -> bool {
-    active() && is_soundcloud(host)
+    active() && is_soundcloud(host) && !system_fallback_active(&host.trim_end_matches('.').to_ascii_lowercase())
 }
 
 /// The local proxy for this URL, if its connection is to be cut.
@@ -81,7 +121,7 @@ pub fn proxy_for(url: &url::Url) -> Option<String> {
     let port = PORT.load(Ordering::Relaxed);
     // «Свой сервер» (vpn.rs) running: SoundCloud goes there through this proxy, whatever the bypass says
     let via = active() || super::vpn::port() != 0;
-    (port != 0 && via && url.scheme() == "https" && url.host_str().is_some_and(is_soundcloud)).then(|| format!("http://127.0.0.1:{port}"))
+    (port != 0 && via && url.scheme() == "https" && url.host_str().is_some_and(|host| is_soundcloud(host) && !system_fallback_active(&host.trim_end_matches('.').to_ascii_lowercase()))).then(|| format!("http://127.0.0.1:{port}"))
 }
 
 /// A connection to SoundCloud broke off: in «Авто» the cutting is turned on (once). True: ask again at once.

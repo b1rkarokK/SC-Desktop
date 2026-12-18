@@ -1939,6 +1939,12 @@ pub async fn net_check(state: State<'_, AppState>, net_mode: NetMode, proxy: Opt
     })
 }
 
+/// Add SoundCloud hostnames to the domain list of an already installed Flowseal Zapret.
+#[tauri::command]
+pub async fn zapret_sync(app: AppHandle) -> Cmd<crate::net::zapret::SyncReport> {
+    crate::net::zapret::sync(&app).await
+}
+
 #[tauri::command]
 pub fn config_set_ui(app: AppHandle, state: State<'_, AppState>, ui: serde_json::Value) -> Cmd<()> {
     let lang_changed = crate::lang::set_from_ui(&ui);

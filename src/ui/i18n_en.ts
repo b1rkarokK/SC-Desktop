@@ -617,6 +617,12 @@ export const EN: Record<string, string> = {
   'по буквам в названии и имени исполнителя': 'by the letters of the title and the artist name',
   'только то, что вы ещё ни разу не включали': "only what you haven't played yet",
   'Обход блокировки SoundCloud': 'Get around a SoundCloud block',
+  'Добавить домены в Zapret': 'Add SoundCloud domains to Zapret',
+  'Добавлено доменов': 'Domains added',
+  'Перезапустите стратегию Zapret, чтобы применить список.': 'Restart the Zapret strategy to apply the list.',
+  'Домены SoundCloud уже есть в списке Zapret.': 'SoundCloud domains are already in the Zapret list.',
+  'Найдёт запущенный Zapret по пути winws или предложит выбрать его папку. Добавляются домены SoundCloud в lists/list-general-user.txt; IP-адреса CDN не закрепляются, так как они часто меняются и могут быть общими для других сайтов.': 'Finds a running Zapret process or lets you choose its folder. Adds SoundCloud domains to lists/list-general-user.txt. CDN IP addresses are not pinned because they change frequently and may be shared with other sites.',
+  '«Авто» сначала пробует прямое подключение, затем встроенный обход. Если встроенный маршрут тоже не проходит, SC Desk на 90 секунд повторяет запрос через обычную сеть Windows — его сможет обработать уже запущенный системный фильтр, например Zapret. Если Zapret включён постоянно, выберите «Выключен», чтобы оставить обработку системному фильтру. SC Desk не устанавливает и не запускает сторонние фильтры. Обход не меняет внешний IP и не снимает региональные ограничения или блокировку IP: для них нужен доступный прокси/VPN.': 'Auto tries the direct route first, then the built-in bypass. If that route also fails, SC Desk retries through the regular Windows network route for 90 seconds, where an already running system filter such as Zapret can handle it. If Zapret is always on, choose Off so the system filter handles the traffic. SC Desk does not install or launch third-party filters. Bypass does not change your public IP or remove regional/IP restrictions; those require an available proxy or VPN.',
   'Всегда': 'Always',
   'Выключен': 'Off',
   'Если провайдер блокирует SoundCloud, программа сама режет начало соединения так, что фильтр не видит имя сайта. Без чужих серверов и VPN. «Авто» включает это, только когда SoundCloud не открывается напрямую, поэтому с «запретом» и VPN не конфликтует. С прокси не используется. Не поможет, если заблокирован сам адрес сервера.':

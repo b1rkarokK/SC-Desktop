@@ -653,6 +653,21 @@ export class SettingsView implements View {
       health.replaceChildren(...lines.map((t) => h('div', { text: t })));
       healthBtn.disabled = false;
     });
+    const zapretBtn = btn(T('Добавить домены в Zapret'), null);
+    zapretBtn.addEventListener('click', async () => {
+      zapretBtn.disabled = true;
+      try {
+        const report = await api.zapretSync();
+        const message = report.domains_added
+          ? `${T('Добавлено доменов')}: ${report.domains_added}. ${T('Перезапустите стратегию Zapret, чтобы применить список.')}`
+          : T('Домены SoundCloud уже есть в списке Zapret.');
+        toast(message);
+      } catch (e) {
+        toast(errorMessage(e), 'error');
+      } finally {
+        zapretBtn.disabled = false;
+      }
+    });
     // everything about the network back to how it is by default: direct, bypass on «Авто», no own server
     const resetNet = btn(T('Сбросить сеть'), null);
     resetNet.addEventListener('click', async () => {
@@ -675,6 +690,8 @@ export class SettingsView implements View {
         result,
         h('div', { class: 'row-actions' }, healthBtn),
         health,
+        h('div', { class: 'row-actions' }, zapretBtn),
+        h('div', { class: 'muted small', text: T('Найдёт запущенный Zapret по пути winws или предложит выбрать его папку. Добавляются домены SoundCloud в lists/list-general-user.txt; IP-адреса CDN не закрепляются, так как они часто меняются и могут быть общими для других сайтов.') }),
         (() => {
           // the provider blocks SoundCloud by its name: cut the greeting (net/bypass.rs), no server in between
           const sel = h('select', { class: 'input' }) as HTMLSelectElement;
@@ -691,7 +708,7 @@ export class SettingsView implements View {
           return row(
             T('Обход блокировки SoundCloud'),
             sel,
-            T('Если провайдер блокирует SoundCloud, программа сама режет начало соединения так, что фильтр не видит имя сайта. Без чужих серверов и VPN. «Авто» включает это, только когда SoundCloud не открывается напрямую, поэтому с «запретом» и VPN не конфликтует. С прокси не используется. Не поможет, если заблокирован сам адрес сервера.'),
+            T('«Авто» сначала пробует прямое подключение, затем встроенный обход. Если встроенный маршрут тоже не проходит, SC Desk на 90 секунд повторяет запрос через обычную сеть Windows — его сможет обработать уже запущенный системный фильтр, например Zapret. Если Zapret включён постоянно, выберите «Выключен», чтобы оставить обработку системному фильтру. SC Desk не устанавливает и не запускает сторонние фильтры. Обход не меняет внешний IP и не снимает региональные ограничения или блокировку IP: для них нужен доступный прокси/VPN.'),
           );
         })(),
         this.vpnBox,
